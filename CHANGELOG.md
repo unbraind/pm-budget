@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- The coverage tool brings a glob version with a known weakness ([pm-budget-glob-advisory](https://github.com/unbraind/pm-budget/blob/main/.agents/pm/issues/pm-budget-glob-advisory.toon))
 - The first CI run fails at an anonymous GitHub request ([pm-budget-authenticated-checks](https://github.com/unbraind/pm-budget/blob/main/.agents/pm/issues/pm-budget-authenticated-checks.toon))
 
 ## 2026.12.11 - 2026-12-11
