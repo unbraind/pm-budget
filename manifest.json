@@ -1,0 +1,14 @@
+{
+  "name": "pm-budget",
+  "version": "2026.12.22",
+  "description": "Per-item agent spend, budgets and quota-window forecasts as pm context",
+  "author": "@unbraind",
+  "entry": "./dist/index.js",
+  "pm_min_version": "2026.12.11",
+  "priority": 90,
+  "capabilities": [
+    "commands",
+    "schema",
+    "hooks"
+  ]
+}

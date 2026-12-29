@@ -1,0 +1,15 @@
+id: pm-budget-release
+title: Build the first pm-budget release
+description: ""
+type: Epic
+status: open
+priority: 2
+tags: []
+created_at: "2026-12-11T19:27:54.674Z"
+updated_at: "2026-12-11T20:33:53.666Z"
+author: codex-agent
+acceptance_criteria: "Verify the budget CLI and SDK on real trackers, covered by privacy, concurrency and packed consumer gates."
+comments[2]{created_at,author,text}:
+  "2026-12-11T19:28:13.252Z",codex-agent,Continuation of companion specification pm-cli-website-0bsc. Preserving the initial scaffold and integrating unfinished source on feat/budget. The package tracker was empty and is now initialized.
+  "2026-12-11T20:33:39.589Z",codex-agent,"Local implementation passed both full release gates at 1b70729. The package tracker holds the replay, linked checks and remaining evidence and SDK Features. Main points to the original scaffold."
+body: ""

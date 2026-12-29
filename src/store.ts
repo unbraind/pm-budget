@@ -1,0 +1,532 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { readSettingsWithMetadata } from '@unbrained/pm-cli/sdk';
+import { PmClient } from '@unbrained/pm-cli/sdk/core';
+import { parseWorkflowPolicyDocument } from '@unbrained/pm-cli/sdk/governance';
+import { parseStringFilterSet } from '@unbrained/pm-cli/sdk/query';
+import { acquireLock, PmCompleteListValidationError, type GetResult, type ItemMetadata, type NotesResult } from '@unbrained/pm-cli/sdk/runtime';
+import { reject, isMissingItem, refusalCode } from './errors.ts';
+import { forecastMeter, periodMs, type ForecastResult } from './forecast.ts';
+import { CAPS_VALUE_SCHEMA, LINE_VALUE_SCHEMA, MARGIN_VALUE_SCHEMA, PERIOD_VALUE_SCHEMA, UNIT_VALUE_SCHEMA, isPeriod, isPolicy, isUnit, readCaps, type BudgetCap, type MeterPeriod, type MeterUnit } from './fields.ts';
+import { formatBudgetLine } from './line.ts';
+import { guardText, guardOptional } from './privacy.ts';
+import { graphFor, relatives } from './rollup.ts';
+
+const METER_TYPE = 'BudgetMeter';
+const EVENT_LIMIT = 10_000;
+const WORKSPACE_LIMIT = 10_000;
+const HOLD_APPROVAL = 'budget-hold-raise';
+const IDENTIFIER = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/u;
+const APPROVAL_PREVIEW_TAG = 'budget-hold-raise-preview';
+
+/** A tracker-bound SDK client and its effective author. */
+export interface BudgetHost {
+  readonly client: PmClient;
+  readonly pmRoot: string;
+  readonly author: string;
+  readonly readLimit?: number;
+}
+
+/** A quota meter as the tracker stores it. */
+export interface MeterRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly unit: MeterUnit;
+  readonly period: MeterPeriod;
+  readonly reset: string;
+  readonly margin: number;
+}
+
+/** Record shared by sample and spend collections. */
+export interface BudgetEvent {
+  readonly type: 'budget_sample' | 'budget_spend';
+  readonly op: string;
+  readonly meter: string;
+  readonly amount: number;
+  readonly unit: MeterUnit;
+  readonly at: string;
+  readonly source: string;
+  readonly capacity?: number;
+  readonly resets_at?: string;
+  readonly run?: string;
+  readonly evidence?: string;
+}
+
+/** Ledger entry plus the SDK's authoritative write author. */
+export interface StoredEvent extends BudgetEvent {
+  readonly author: string;
+}
+
+/** Extension-owned types and fields shared with the directory SDK. */
+export const budgetFields = [
+  { name: 'budget_caps', type: 'object', definition: CAPS_VALUE_SCHEMA },
+  { name: 'meter_unit', type: 'string', definition: UNIT_VALUE_SCHEMA },
+  { name: 'meter_period', type: 'string', definition: PERIOD_VALUE_SCHEMA },
+  { name: 'meter_reset', type: 'string', definition: LINE_VALUE_SCHEMA },
+  { name: 'meter_margin', type: 'number', definition: MARGIN_VALUE_SCHEMA },
+] as const;
+
+/** Meter item registry entry. */
+export const meterType = { name: METER_TYPE, folder: 'budget-meters', description: 'Named metered resource' };
+
+/** Create a client for a directory tracker. Git is optional. */
+export function createBudgetHost(pmRoot: string, author: string): BudgetHost {
+  return { pmRoot, author, client: new PmClient({ pmRoot, author, noExtensions: true }) };
+}
+
+/** Bind the command host's authorized client. */
+export function hostFrom(client: PmClient, pmRoot: string, author: string): BudgetHost {
+  return { client, pmRoot, author };
+}
+
+/** Register native fields with value schemas before the first meter write. */
+async function ensureSchema(host: BudgetHost): Promise<void> {
+  await locked(host, 'schema', async () => {
+    const types = await host.client.schemaList();
+    const known = [...types.builtin, ...types.custom, ...types.extension].find(type => type.name === METER_TYPE);
+    if (!known) await host.client.schemaAddType(METER_TYPE, meterType);
+    else if (known.folder !== meterType.folder) reject('invalid_record', 'Budget meter has an incompatible folder', 'Resolve the conflicting item type');
+    const { fields } = await host.client.schemaListFields();
+    for (const field of budgetFields) {
+      const present = fields.find(entry => entry.key === field.name);
+      if (!present) await host.client.schemaAddField(field.name, { type: field.type, definition: field.definition });
+      else if (present.type !== field.type) reject('invalid_record', 'A budget field has an incompatible type', 'Resolve the conflicting schema field');
+    }
+  });
+}
+
+/** Serialize a package mutation across cooperating processes. */
+async function locked<T>(host: BudgetHost, key: string, operation: () => Promise<T>): Promise<T> {
+  const release = await acquireLock(host.pmRoot, `pm-budget-${key}`, 30, host.author, false, false, 15_000);
+  try { return await operation(); } finally { await release(); }
+}
+
+/** Validate and canonicalize an ISO timestamp before using it as a ref or sort key. */
+export function iso(value: string): string {
+  const ms = Date.parse(value);
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u.test(value) || !Number.isFinite(ms)) {
+    reject('invalid_input', 'Timestamp must be an ISO instant', 'Pass an ISO timestamp including its UTC offset');
+  }
+  return new Date(ms).toISOString();
+}
+
+/** Accept bounded finite numbers in the numeric domain of one measure. */
+export function amount(value: number, minimum = 0): number {
+  if (!Number.isFinite(value) || value < minimum || Math.abs(value) > Number.MAX_SAFE_INTEGER) {
+    reject('invalid_input', 'Amount is outside the supported numeric range', 'Pass a finite amount in the meter unit');
+  }
+  return value;
+}
+
+/** Accept a portable, short identifier suitable for registry keys and output. */
+function identifier(value: string, label: string): string {
+  const ref = guardText(value, label);
+  if (!IDENTIFIER.test(ref)) reject('invalid_input', 'Identifier has an unsupported shape', 'Use 1–64 letters, digits, periods, colons, underscores or hyphens');
+  return ref;
+}
+
+/** Accept explicit output limits up to the package's bounded maximum. */
+export function rowLimit(value: number): number {
+  if (!Number.isInteger(value) || value < 1 || value > 1000) reject('invalid_input', 'Row limit must be an integer from 1 to 1000', 'Pass --limit 20');
+  return value;
+}
+
+/** Resolve one item with a bounded point read of the metadata needed for budget operations. */
+async function itemFor(host: BudgetHost, id: string) {
+  try {
+    return await host.client.get(id, { fields: 'id,title,type,status,tags,budget_caps', outputBudget: 'unbounded' }) as GetResult;
+  } catch (error) {
+    if (isMissingItem(error)) reject('not_found', 'Item was not found', 'Pass an existing item id');
+    throw error;
+  }
+}
+
+/** Require a certified workspace before producing exact cross-item sums. */
+async function corpus(host: BudgetHost): Promise<ItemMetadata[]> {
+  try {
+    const { items } = await host.client.listAllComplete();
+    const { warnings } = await readSettingsWithMetadata(host.pmRoot);
+    if (items.length <= Math.min(WORKSPACE_LIMIT, host.readLimit ?? WORKSPACE_LIMIT) &&
+      !warnings.some(warning => warning.startsWith('settings_read_'))) return items;
+  } catch (error) {
+    const incomplete = error instanceof PmCompleteListValidationError || refusalCode(error) === 'list_source_incomplete';
+    if (!incomplete) throw error;
+  }
+  return reject('corpus_incomplete', 'The workspace corpus is incomplete or exceeds the supported size', 'Check tracker health or scope the workspace');
+}
+
+/** Decode the extension-owned meter definition. */
+function meterFrom(item: Pick<ItemMetadata, 'id'> & Record<string, unknown>): MeterRecord {
+  const { title, meter_unit: unit, meter_period: period, meter_margin: margin, meter_reset: reset } = item;
+  if (typeof title !== 'string' || typeof unit !== 'string' || !isUnit(unit) || typeof period !== 'string' || !isPeriod(period) ||
+    typeof margin !== 'number' || (reset !== undefined && typeof reset !== 'string')) reject('invalid_record', 'Meter fields are incomplete', 'Verify the registered meter fields');
+  return { id: item.id, name: identifier(title, 'meter'), unit, period, reset: reset ?? '', margin };
+}
+
+/** List all configured meters in name order. */
+export async function listMeters(host: BudgetHost): Promise<MeterRecord[]> {
+  return (await corpus(host)).filter(item => item.type === METER_TYPE).map(meterFrom).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Produce a portable, deterministic lookup ID for a meter name. */
+function meterId(name: string): string {
+  return `budget-meter-${createHash('sha256').update(name).digest('hex').slice(0, 24)}`;
+}
+
+/** Find exactly one matching meter, with a compatibility fallback to the catalog. */
+async function findMeter(host: BudgetHost, name: string): Promise<MeterRecord | undefined> {
+  try {
+    const { item } = await host.client.get(meterId(name), { depth: 'standard' });
+    if (item.type !== METER_TYPE || item.title !== name) reject('duplicate_meter', 'A conflicting item occupies the meter identity', 'Resolve the conflicting item before retrying');
+    return meterFrom(item);
+  } catch (error) {
+    if (!isMissingItem(error)) throw error;
+  }
+  const matches = (await listMeters(host)).filter(meter => meter.name === name);
+  if (matches.length > 1) reject('duplicate_meter', 'More than one meter uses that name', 'Repair the duplicate meter definitions');
+  return matches[0];
+}
+
+/** Define a meter, replaying an identical definition. */
+export async function addMeter(host: BudgetHost, input: { readonly name: string; readonly unit: string; readonly period: string; readonly reset?: string; readonly margin?: number }): Promise<MeterRecord> {
+  const name = identifier(input.name, 'meter');
+  const { unit, period } = input;
+  if (!isUnit(unit) || !isPeriod(period)) reject('invalid_input', 'Meter unit or period is unsupported', 'Check pm budget meter add --help');
+  const reset = input.reset === undefined ? '' : iso(input.reset);
+  const margin = amount(input.margin ?? 0.04);
+  if (margin > 1) reject('invalid_input', 'Margin must be a share from 0 to 1', 'Pass --margin 0.04');
+  await ensureSchema(host);
+  return locked(host, 'meters', async () => {
+    const existing = await findMeter(host, name);
+    if (existing) {
+      if (existing.unit !== unit || existing.period !== period || existing.reset !== reset || existing.margin !== margin) {
+        reject('duplicate_meter', 'An incompatible meter already has this name', 'Use its existing definition or choose a new name');
+      }
+      return existing;
+    }
+    const fields = { meterUnit: unit, meterPeriod: period, meterReset: reset, meterMargin: margin };
+    const created = await host.client.create({ id: meterId(name), title: name, type: METER_TYPE, ...fields });
+    return meterFrom(created.item);
+  });
+}
+
+/** Read one named meter. */
+export async function showMeter(host: BudgetHost, name: string): Promise<MeterRecord> {
+  const found = await findMeter(host, identifier(name, 'meter'));
+  if (!found) reject('not_found', 'Meter was not found', 'Define the meter with pm budget meter add');
+  return found;
+}
+
+/** Convert the SDK's structured notes into typed append-only records. */
+function eventsFrom(notes: NonNullable<ItemMetadata['notes']>, type: BudgetEvent['type']): StoredEvent[] {
+  const entries = new Map<string, StoredEvent>();
+  for (const note of notes) {
+    if (note.event_type !== type) continue;
+    const event = note.data as Partial<BudgetEvent> | undefined;
+    if (!event || event.type !== type || typeof event.op !== 'string' || typeof event.meter !== 'string' || !IDENTIFIER.test(event.meter) ||
+      typeof event.amount !== 'number' || !Number.isFinite(event.amount) || typeof event.at !== 'string' ||
+      typeof event.source !== 'string' || typeof event.unit !== 'string' || !isUnit(event.unit)) {
+      reject('invalid_record', 'A budget ledger record is invalid', 'Inspect the structured budget notes and tracker history');
+    }
+    const entry = { ...event, author: note.author } as StoredEvent;
+    const previous = entries.get(event.op);
+    if (previous && !sameEvent(previous, entry)) reject('invalid_record', 'A ledger operation has conflicting entries', 'Inspect both operation records before using budget totals');
+    entries.set(event.op, entry);
+  }
+  return [...entries.values()];
+}
+
+/** Compare normalized event coordinates regardless of native field order. */
+function sameEvent(left: BudgetEvent, right: BudgetEvent): boolean {
+  return left.type === right.type && left.op === right.op && left.meter === right.meter &&
+    left.amount === right.amount && left.at === right.at && left.unit === right.unit &&
+    left.source === right.source && left.capacity === right.capacity && left.resets_at === right.resets_at &&
+    left.run === right.run && left.evidence === right.evidence;
+}
+
+/** Read a single item's bounded ledger through native notes. */
+async function readEvents(host: BudgetHost, id: string, type: BudgetEvent['type']): Promise<StoredEvent[]> {
+  const limit = ledgerLimit(host);
+  const result = await host.client.notes(id, { eventType: type, limit: String(limit), includeMeta: true, outputBudget: 'unbounded' }) as NotesResult;
+  if (result.has_more) reject('corpus_incomplete', 'This ledger exceeds the read limit', 'Split future work across multiple items or meters');
+  return eventsFrom(result.notes, type);
+}
+
+/** Allow an embedded caller to tighten the package ledger and corpus limits. */
+function ledgerLimit(host: BudgetHost): number {
+  return Math.min(EVENT_LIMIT, host.readLimit ?? EVENT_LIMIT);
+}
+
+/** Boundaries for interruption and competing-write verification. Hooks run outside package locks. */
+export const SPEND_STEPS = ['validated', 'before_append', 'after_append', 'before_read_back'] as const;
+
+/** An observable boundary in the spend write sequence. */
+export type SpendStep = (typeof SPEND_STEPS)[number];
+
+/** Optional test or instrumentation hook. */
+export type SpendBoundary = (step: SpendStep) => Promise<void> | void;
+
+/** Return the native append receipt, refusing an operation key reused for different content. */
+async function appendEvent(host: BudgetHost, id: string, candidate: BudgetEvent, autoTime: boolean): Promise<boolean> {
+  return locked(host, id, async () => {
+    const revision = await host.client.readItemRevision(id);
+    const current = await readEvents(host, id, candidate.type);
+    const previous = current.find(event => event.op === candidate.op);
+    const event = previous && autoTime ? { ...candidate, at: previous.at } : candidate;
+    if (previous) {
+      if (!sameEvent(previous, event)) reject('invalid_input', 'Operation ref is already bound to different content', 'Use a new --op or replay the original request');
+      return true;
+    }
+    if (current.length >= ledgerLimit(host)) reject('corpus_incomplete', 'This ledger reached the read limit', 'Record new work on another item or meter');
+    await host.client.withExpectedItemRevisions([{ id, itemHash: revision.item_hash }], () =>
+      host.client.notes(id, { addJson: JSON.stringify(event), ifAbsent: true }));
+    return false;
+  });
+}
+
+/** Shared validated operation identity, reading time and source. */
+function eventIdentity(input: { readonly op?: string; readonly at?: string; readonly source?: string }) {
+  return {
+    op: identifier(input.op ?? randomUUID(), 'operation'),
+    at: iso(input.at ?? new Date().toISOString()),
+    source: identifier(input.source ?? 'manual', 'source'),
+  };
+}
+
+/** Append a sample on the meter item. */
+export async function recordSample(host: BudgetHost, input: { readonly meter: string; readonly used: number; readonly capacity?: number; readonly at?: string; readonly source?: string; readonly op?: string; readonly resetsAt?: string }) {
+  const event = eventIdentity(input);
+  const used = amount(input.used);
+  const capacity = input.capacity === undefined ? undefined : amount(input.capacity, Number.MIN_VALUE);
+  const resets_at = input.resetsAt === undefined ? undefined : iso(input.resetsAt);
+  const meter = await showMeter(host, input.meter);
+  const replayed = await appendEvent(host, meter.id, { ...event, type: 'budget_sample', meter: meter.name, unit: meter.unit, amount: used, capacity, resets_at }, input.at === undefined);
+  return { operation: event.op, replayed, meter: meter.name };
+}
+
+/** Append a spend or compensating entry. Retries reuse an explicit operation ref. */
+export async function addSpend(host: BudgetHost, input: { readonly item: string; readonly meter: string; readonly amount: number; readonly source?: string; readonly at?: string; readonly op?: string; readonly run?: string; readonly evidence?: string }, boundary?: SpendBoundary) {
+  const event = eventIdentity(input);
+  const value = amount(input.amount, -Number.MAX_SAFE_INTEGER);
+  const run = guardOptional(input.run, 'run');
+  const evidence = guardOptional(input.evidence, 'evidence');
+  const meter = await showMeter(host, input.meter);
+  const { item } = await itemFor(host, input.item);
+  await boundary?.('validated');
+  await boundary?.('before_append');
+  const replayed = await appendEvent(host, item.id, { ...event, type: 'budget_spend', meter: meter.name, unit: meter.unit, amount: value, run, evidence }, input.at === undefined);
+  await boundary?.('after_append');
+  await boundary?.('before_read_back');
+  const entries = await readEvents(host, item.id, 'budget_spend');
+  return { id: item.id, operation: event.op, replayed, spent: sumMeter(entries, meter.name), line: lineFrom(entries, readCaps(item.budget_caps)) };
+}
+
+/** Sum just one meter without mixing units. */
+function sumMeter(events: readonly StoredEvent[], meter: string): number {
+  return events.reduce((sum, event) => event.meter === meter ? sum + event.amount : sum, 0);
+}
+
+/** Project a live derived line using the merge-safe ledger and cap fields. */
+function lineFrom(events: readonly StoredEvent[], caps: readonly BudgetCap[]): string {
+  const meters = new Map<string, number>();
+  for (const event of events) meters.set(event.meter, (meters.get(event.meter) ?? 0) + event.amount);
+  for (const cap of caps) if (!meters.has(cap.meter)) meters.set(cap.meter, 0);
+  return formatBudgetLine([...meters].sort(([a], [b]) => a.localeCompare(b)).map(([meter, spent]) => {
+    const cap = caps.find(entry => entry.meter === meter);
+    return { meter, spent, limit: cap?.limit ?? null, policy: cap?.policy ?? null };
+  }));
+}
+
+/** Read the derived context line for one existing item. */
+export async function lineFor(host: BudgetHost, id: string): Promise<string> {
+  const { item } = await itemFor(host, id);
+  return lineFrom(await readEvents(host, item.id, 'budget_spend'), readCaps(item.budget_caps));
+}
+
+/** Check the configured native approval policy against a simulated status transition. */
+async function requireHoldApproval(host: BudgetHost, id: string, status: string | undefined): Promise<void> {
+  const document = parseWorkflowPolicyDocument((await host.client.workflowPolicy('policies')).result);
+  const policy = document.policies.find(entry => entry.id === HOLD_APPROVAL);
+  const remedy = `Have an authorized reviewer run pm schema policy-approve ${id} --policy ${HOLD_APPROVAL}`;
+  if (!policy || policy.rule.kind !== 'approval' || !policy.rule.fields.includes('budget_caps') ||
+    policy.subject?.tags?.length !== 1 || policy.subject.tags[0] !== APPROVAL_PREVIEW_TAG ||
+    Object.keys(policy.subject).length !== 1) {
+    reject('approval_required', 'An enforced hold budget approval policy is required', 'Configure the hold approval policy described in ARCHITECTURE.md');
+  }
+  const decision = (await host.client.workflowPolicy('policy-check', id, {
+    definition: { status: status === 'open' ? 'in_progress' : 'open', tags: [APPROVAL_PREVIEW_TAG] },
+  })).result;
+  if (!('decisions' in decision) || !decision.decisions.some(entry => entry.policy_id === HOLD_APPROVAL && entry.satisfied)) {
+    reject('approval_required', 'A reviewer must approve the current hold budget', remedy);
+  }
+}
+
+/** Replace the selected cap under the revision of the item that was reviewed. */
+async function changeBudget(host: BudgetHost, input: { readonly item: string; readonly meter: string; readonly revision?: string }, cap?: BudgetCap) {
+  const meter = (await showMeter(host, input.meter)).name;
+  const initial = await itemFor(host, input.item);
+  return locked(host, initial.item.id, async () => {
+    const revision = await host.client.readItemRevision(initial.item.id);
+    const { item } = await itemFor(host, initial.item.id);
+    const current = readCaps(item.budget_caps);
+    const previous = current.find(entry => entry.meter === meter);
+    const loosens = previous?.policy === 'hold' && (cap?.policy !== 'hold' || cap.limit > previous.limit);
+    if (loosens) await requireHoldApproval(host, item.id, item.status);
+    const caps = current.filter(entry => entry.meter !== meter);
+    const next = cap ? { ...cap, meter } : null;
+    if (next) caps.push(next);
+    const value = { entries: caps, generation: randomUUID() };
+    const fields = { budgetCaps: value, message: 'Update budget caps' };
+    await host.client.withExpectedItemRevisions([{ id: item.id, itemHash: input.revision ?? revision.item_hash }], () => host.client.update(item.id, fields));
+    return { id: item.id, meter, cap: next, cap_count: caps.length, approved: loosens };
+  });
+}
+
+/** Set a cap that warns or holds estimated launches. */
+export async function setBudget(host: BudgetHost, input: { readonly item: string; readonly meter: string; readonly limit: number; readonly policy: string; readonly revision?: string }) {
+  if (!isPolicy(input.policy)) reject('invalid_input', 'Budget policy must be warn or hold', 'Pass --policy warn or --policy hold');
+  return changeBudget(host, input, { meter: input.meter, limit: amount(input.limit), policy: input.policy });
+}
+
+/** Remove one cap, subject to the same hold approval policy. */
+export async function clearBudget(host: BudgetHost, input: { readonly item: string; readonly meter: string; readonly revision?: string }) {
+  return changeBudget(host, input);
+}
+
+/** Choose a reset interval containing now from the observed reset or configured anchor. */
+function resolveWindow(meter: MeterRecord, events: readonly StoredEvent[], now: string) {
+  const span = periodMs(meter.period);
+  const latest = events.filter(event => event.at <= now && event.resets_at).sort((a, b) => b.at.localeCompare(a.at))[0];
+  const anchor = latest?.resets_at || meter.reset;
+  if (!anchor || span === 0) return { start: now, end: now };
+  const time = Date.parse(now);
+  const reset = Date.parse(anchor);
+  const end = reset + (Math.floor((time - reset) / span) + 1) * span;
+  return { start: new Date(end - span).toISOString(), end: new Date(end).toISOString() };
+}
+
+/** Project a single meter from its bounded sample ledger. */
+export async function forecastStored(host: BudgetHost, input: { readonly meter: string; readonly now?: string; readonly sessions?: number; readonly extraUsed?: number }): Promise<ForecastResult> {
+  const now = iso(input.now ?? new Date().toISOString());
+  if (input.sessions !== undefined && (!Number.isSafeInteger(input.sessions) || input.sessions < 0)) reject('invalid_input', 'Sessions must be a non-negative integer', 'Pass --sessions 1');
+  const meter = await showMeter(host, input.meter);
+  const events = await readEvents(host, meter.id, 'budget_sample');
+  const window = resolveWindow(meter, events, now);
+  const samples = events.map(event => ({ at: event.at, used: event.amount, capacity: event.capacity }));
+  return forecastMeter({ samples, now, window, margin: meter.margin, capacity: meter.unit === 'percent' ? 100 : undefined, sessions: input.sessions, extra_used: input.extraUsed });
+}
+
+/** Filter the certified snapshot using the host's string filter parser. */
+function selectTag(items: ItemMetadata[], tag: string | undefined): ItemMetadata[] {
+  if (tag === undefined) return items;
+  const tags = parseStringFilterSet(tag.toLowerCase(), { label: 'tag' });
+  return items.filter(item => item.tags?.some(value => tags?.has(value.toLowerCase())));
+}
+
+/** Restrict explicit item or epic scope to one canonical tracker identity. */
+async function scopeRoot(host: BudgetHost, input: { readonly item?: string; readonly epic?: string; readonly tag?: string }) {
+  if ([input.item, input.epic, input.tag].filter(value => value !== undefined).length > 1) reject('invalid_input', 'Choose one status scope', 'Pass an item, --epic, or --tag');
+  const id = input.item ?? input.epic;
+  if (!id) return undefined;
+  const { item } = await itemFor(host, id);
+  if (input.epic && item.type !== 'Epic') reject('invalid_input', 'The requested item is not an Epic', 'Pass an Epic id to --epic');
+  return item.id;
+}
+
+/** Get exact per-meter spend, local caps and leading contributors for a scope. */
+export async function statusOf(host: BudgetHost, input: { readonly item?: string; readonly epic?: string; readonly tag?: string; readonly limit: number }) {
+  const limit = rowLimit(input.limit);
+  const root = await scopeRoot(host, input);
+  const items = await corpus(host);
+  const ids = root ? new Set([root, ...relatives(graphFor(items), root, 'down')]) : undefined;
+  const scope = selectTag(items, input.tag).filter(item => ids?.has(item.id) ?? item.type !== METER_TYPE);
+  const direct = new Map<string, number>();
+  const totals = new Map<string, number>();
+  const contributors: { id: string; meter: string; amount: number }[] = [];
+  for (const item of scope) {
+    const aggregates = new Map<string, number>();
+    for (const event of eventsFrom(item.notes ?? [], 'budget_spend')) addTotal(aggregates, event.meter, event.amount);
+    for (const [meter, value] of aggregates) {
+      addTotal(totals, meter, value);
+      if (item.id === root) addTotal(direct, meter, value);
+      contributors.push({ id: item.id, meter, amount: value });
+    }
+  }
+  const caps = readCaps(items.find(item => item.id === root)?.budget_caps);
+  const rows = [...new Set([...totals.keys(), ...caps.map(cap => cap.meter)])].sort().map(meter => {
+    const cap = caps.find(entry => entry.meter === meter);
+    return { meter, spent: totals.get(meter) ?? 0, direct: direct.get(meter) ?? 0, limit: cap?.limit ?? null, policy: cap?.policy ?? null };
+  });
+  const top = [...totals.keys()].sort().flatMap(meter => contributors.filter(row => row.meter === meter)
+    .sort((a, b) => b.amount - a.amount || a.id.localeCompare(b.id)).slice(0, limit));
+  return { rows: rows.slice(0, limit), top: top.slice(0, limit), omitted: Math.max(0, rows.length - limit) + contributors.length - Math.min(top.length, limit) };
+}
+
+/** Add a measured amount to a keyed total. */
+function addTotal(totals: Map<string, number>, key: string, value: number): void {
+  totals.set(key, (totals.get(key) ?? 0) + value);
+}
+
+/** Evaluate all enclosing caps and the sampled forecast before admitting a launch. */
+export async function gateStored(host: BudgetHost, input: { readonly item: string; readonly meter: string; readonly estimate: number; readonly now?: string; readonly sessions?: number }) {
+  const estimate = amount(input.estimate);
+  const meter = await showMeter(host, input.meter);
+  const { item } = await itemFor(host, input.item);
+  const items = await corpus(host);
+  const graph = graphFor(items);
+  const byId = new Map(items.map(row => [row.id, row]));
+  const checks = [];
+  for (const id of [item.id, ...relatives(graph, item.id, 'up')]) {
+    const cap = readCaps(byId.get(id)?.budget_caps).find(entry => entry.meter === meter.name);
+    if (!cap) continue;
+    const spend = [id, ...relatives(graph, id, 'down')].reduce((sum, child) =>
+      sum + sumMeter(eventsFrom(byId.get(child)?.notes ?? [], 'budget_spend'), meter.name), 0);
+    checks.push({ id, spent: spend, limit: cap.limit, policy: cap.policy, exceeded: spend + estimate > cap.limit });
+  }
+  if (checks.some(check => check.exceeded && check.policy === 'hold')) reject('budget_exceeded', 'The estimate exceeds an applicable hold cap', 'Reduce the estimate or get a hold budget approval');
+  if (meter.period === 'none') return { admit: true, checks };
+  const forecast = await forecastStored(host, { ...input, extraUsed: estimate });
+  if (!forecast.sampled) reject('forecast_unsampled', 'No usable forecast exists for this meter', 'Record a sample and configure a reset anchor');
+  if (forecast.verdict === 'over' || !forecast.sessions_admitted) {
+    if (!forecast.budget_line_ok) reject('window_over_forecast', 'The estimate puts use above the budget line for this point in the window', 'Wait for reset or for a slower reading, reduce the estimate, or select another meter');
+    if (!forecast.sessions_admitted) reject('window_over_forecast', `Only ${forecast.sessions_fit} more launch${forecast.sessions_fit === 1 ? '' : 'es'} of the last burst size fit${forecast.sessions_fit === 1 ? 's' : ''} before reset`, 'Wait for reset or reduce --sessions');
+    reject('window_over_forecast', `Use is projected to reach ${Math.ceil(forecast.projected)} of ${forecast.capacity} ${meter.unit} before reset`, 'Wait for the next reading or reset, reduce the estimate, or select another meter');
+  }
+  return { admit: true, checks, forecast };
+}
+
+/** Supported group dimensions for spend reports. */
+export const REPORT_GROUPS = ['item', 'epic', 'tag', 'author', 'meter'] as const;
+
+/** Build a bounded grouped report from the complete corpus, retaining meter units. */
+export async function reportStored(host: BudgetHost, input: { readonly since?: string; readonly by: string; readonly limit: number; readonly tag?: string; readonly author?: string; readonly meter?: string }) {
+  const limit = rowLimit(input.limit);
+  const since = input.since === undefined ? '' : iso(input.since);
+  const requestedMeter = input.meter === undefined ? undefined : identifier(input.meter, 'meter');
+  if (!REPORT_GROUPS.some(group => group === input.by)) reject('invalid_input', 'Unknown report dimension', 'Use --by item, epic, tag, author or meter');
+  const items = await corpus(host);
+  const graph = graphFor(items);
+  const epics = new Set(items.filter(item => item.type === 'Epic').map(item => item.id));
+  const totals = new Map<string, { key: string; meter: string; unit: MeterUnit; amount: number }>();
+  for (const item of selectTag(items, input.tag)) {
+    const events = eventsFrom(item.notes ?? [], 'budget_spend');
+    if (!events.length) continue;
+    const epic = input.by === 'epic' ? [item.id, ...relatives(graph, item.id, 'up')].find(id => epics.has(id)) : undefined;
+    for (const event of events) {
+      if (event.at < since || (requestedMeter && event.meter !== requestedMeter) || (input.author && event.author !== input.author)) continue;
+      const keys = input.by === 'tag' ? (item.tags?.length ? item.tags : ['untagged']) : [
+        input.by === 'author' ? event.author : input.by === 'meter' ? event.meter : input.by === 'epic' ? epic ?? 'unassigned' : item.id,
+      ];
+      for (const key of keys) {
+        const id = JSON.stringify([event.meter, key]);
+        totals.set(id, { key, meter: event.meter, unit: event.unit, amount: (totals.get(id)?.amount ?? 0) + event.amount });
+      }
+    }
+  }
+  const rows = [...totals.values()].sort((a, b) => a.meter.localeCompare(b.meter) || b.amount - a.amount || a.key.localeCompare(b.key));
+  return { rows: rows.slice(0, limit), omitted: Math.max(0, rows.length - limit) };
+}
+
+/** Prepare an inert budget context line from a native item's note collection. */
+export function lineFromNotes(notes: NonNullable<ItemMetadata['notes']>, caps: unknown): string {
+  return lineFrom(eventsFrom(notes, 'budget_spend'), readCaps(caps));
+}

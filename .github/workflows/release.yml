@@ -1,0 +1,32 @@
+# Shared release transaction pinned to a verified canonical release. Nothing is
+# published until the repository variable PM_RELEASE_APPROVED is set to 'true'.
+name: Daily Release
+on:
+  schedule:
+    - cron: 31 5 * * *
+    - cron: 41 * * * *
+  workflow_dispatch:
+    inputs:
+      publication-commit:
+        description: Protected merge SHA supplied by automated tag continuation
+        type: string
+        required: false
+      retire-unpublished:
+        description: Retire only owned untouched unpublished intent
+        type: boolean
+        default: false
+permissions: {}
+jobs:
+  release:
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      checks: read
+      id-token: write
+      issues: write
+    uses: unbraind/pm-ops/.github/workflows/daily-release.yml@c06c4c7f0ea2dddb3311d7ff3db47371a86d1e8b # v2026.12.29
+    with:
+      reconcile-only: ${{ (github.event_name == 'schedule' && github.event.schedule == '41 * * * *') || inputs.retire-unpublished == true }}
+      retire-unpublished: ${{ github.event_name == 'workflow_dispatch' && inputs.retire-unpublished == true }}
+      release-enabled: ${{ github.repository == 'unbraind/pm-budget' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && vars.PM_RELEASE_APPROVED == 'true' }}

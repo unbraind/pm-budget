@@ -1,0 +1,15 @@
+id: pm-budget-week-evidence
+title: Capture one complete anonymised quota window
+description: The synthetic corpus covers three complete reset-aligned weeks. A comparison against a live companion context projection remains unverified and must not be published with figures.
+type: Feature
+status: open
+priority: 2
+tags: []
+created_at: "2026-12-11T19:52:13.452Z"
+updated_at: "2026-12-22T18:42:53.942Z"
+author: codex-agent
+acceptance_criteria: Replay a reset-aligned week of numeric samples and launch durations. Compare an enabled and disabled budget line in an authorized companion context projection.
+parent: pm-budget-release
+comments[1]{created_at,author,text}:
+  "2026-12-22T18:42:53.941Z",pi-glm,The earlier description quoted counts from recorded usage. It was withdrawn before the first public push; only the synthetic corpus ships.
+body: ""

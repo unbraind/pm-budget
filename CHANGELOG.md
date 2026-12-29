@@ -1,0 +1,11 @@
+# Changelog
+
+## 2026.12.22 - 2026-12-22
+
+### Added
+
+- Prepare pm-budget for its first public push ([pm-qw69](https://github.com/unbraind/pm-budget/blob/main/.agents/pm/features/pm-qw69.toon))
+
+## 2026.12.11 - 2026-12-11
+
+No changes.

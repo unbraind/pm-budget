@@ -1,0 +1,13 @@
+id: pm-budget-sdk-context
+title: Use a native composable budget context contribution
+description: The public ExtensionApi at 2026.12.11 has no registerContextProvider operation. CommandOverride is synchronous. CLI budget context uses a before-command read and a synchronous override. A native slot can avoid the second selection and share the output across transports.
+type: Feature
+status: open
+priority: 2
+tags[1]: sdk-gap
+created_at: "2026-12-11T19:52:08.095Z"
+updated_at: "2026-12-11T19:52:08.095Z"
+author: codex-agent
+acceptance_criteria: "Use a host-provided asynchronous per-item contribution before shared context packing and projection across CLI, SDK and MCP."
+parent: pm-budget-release
+body: ""

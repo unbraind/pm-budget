@@ -1,0 +1,25 @@
+id: pm-budget-evidence
+title: Replay synthetic quota and launch evidence
+description: "The evidence corpus is a seeded synthetic generator: three reset-aligned weeks with idle days, gaps and bursts, one front-loaded week, and launches mapped to synthetic items. Expected verdicts, gate boundaries and rollups come from a brute-force oracle in the test. Nothing derived from recorded usage ships; the forecast was only also checked locally against real usage."
+type: Feature
+status: open
+priority: 2
+tags: []
+created_at: "2026-12-11T19:28:21.848Z"
+updated_at: "2026-12-22T18:55:04.742Z"
+author: codex-agent
+acceptance_criteria: "Synthetic corpus in test support; brute-force expectations in the test; packed acceptance passes under npm and Bun; no recorded-usage fixture, document or quoted figure remains."
+parent: pm-budget-release
+comments[3]{created_at,author,text}:
+  "2026-12-11T19:50:59.579Z",codex-agent,"[redacted]"
+  "2026-12-11T20:17:34.292Z",codex-agent,"[redacted]"
+  "2026-12-22T18:42:54.857Z",pi-glm,"Replaced the recorded-usage fixture and both evidence documents with a seeded synthetic corpus. The test derives verdicts, gate boundaries, rollups and the context line from a brute-force oracle; the packed acceptance drives the CLI on the same corpus. Two comments and three links that quoted the old figures were redacted from history."
+files[4]{path,scope}:
+  test/corpus-privacy.test.ts,project
+  test/evidence.acceptance.ts,project
+  test/support/synthetic-corpus.ts,project
+  test/synthetic-evidence.test.ts,project
+tests[2]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-reporter=spec test/synthetic-evidence.test.ts,project,pi-glm,"2026-12-22T18:42:26.905Z",local_mutation,prepare/public-repository
+  "npm run test:evidence",project,pi-glm,"2026-12-22T18:42:27.957Z",local_mutation,prepare/public-repository
+body: ""
