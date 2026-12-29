@@ -1,0 +1,12 @@
+id: pm-budget-report-meter-filter
+title: Distinguish unknown meter filters from empty reports
+description: "A report filtered to a misspelled meter returns success with no rows, just like a real meter with no spend. Distinguish the two while preserving the ability to query spend recorded under a since-deleted meter."
+type: Issue
+status: open
+priority: 2
+tags: []
+created_at: "2026-12-29T23:19:48.332Z"
+updated_at: "2026-12-29T23:19:48.332Z"
+author: codex-agent
+parent: pm-budget-release
+body: ""

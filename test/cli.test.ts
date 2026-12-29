@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { executeBudgetCommand } from '../dist/index.js';
+import { createBudgetHost, executeBudgetCommand, showMeter } from '../dist/index.js';
 import { scratchTracker } from './support/tracker.ts';
 import { installPackedTracker } from './support/cli.ts';
 import { connectMcp } from './support/mcp.ts';
@@ -18,6 +18,7 @@ test('packed CLI registers persistent schemas and respects context and privacy b
   pm(['budget', 'set', 'work', '--meter', name, '--limit', '4', '--policy', 'warn']);
   const schema = await host.client.schemaShowField('budget_caps');
   assert.match(JSON.stringify(schema), /value_schema/u);
+  assert.equal((await showMeter(createBudgetHost(pmRoot, 'budget-test'), name)).unit, 'minutes');
   assert.match(pm(['get', 'work']), /budget_line: "budget ci 3\/4 warn"/u);
   assert.doesNotMatch(pm(['get', 'work', '--fields', 'id,title']), /budget_line/u);
   assert.match(pm(['context', '--limit', '10', '--json']), /"budget_line": "budget ci 3\/4 warn"/u);
@@ -48,8 +49,8 @@ test('packed CLI registers persistent schemas and respects context and privacy b
   }
   const server = await connectMcp(root, resolve('node_modules/@unbrained/pm-cli/dist/mcp/server.js'));
   try {
-    const listed = await server.send('tools/list', {});
-    assert.match(JSON.stringify(listed.result), /budget-meter-show/u);
+    const listed = await server.send('tools/list', { path: pmRoot });
+    assert.ok(JSON.stringify(listed.result).includes('budget-meter-show'), 'The scratch tracker advertises the budget action');
     const valid = await server.send('tools/call', { name: 'pm_run', arguments: {
       action: 'budget-meter-show', options: { args: ['ci'] }, path: pmRoot,
     } });

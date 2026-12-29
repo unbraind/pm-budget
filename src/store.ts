@@ -3,7 +3,7 @@ import { readSettingsWithMetadata } from '@unbrained/pm-cli/sdk';
 import { PmClient } from '@unbrained/pm-cli/sdk/core';
 import { parseWorkflowPolicyDocument } from '@unbrained/pm-cli/sdk/governance';
 import { parseStringFilterSet } from '@unbrained/pm-cli/sdk/query';
-import { acquireLock, PmCompleteListValidationError, type GetResult, type ItemMetadata, type NotesResult } from '@unbrained/pm-cli/sdk/runtime';
+import { acquireLock, isTerminalStatus, PmCompleteListValidationError, resolveRuntimeStatusRegistry, type GetResult, type ItemMetadata, type NotesResult } from '@unbrained/pm-cli/sdk/runtime';
 import { reject, isMissingItem, refusalCode } from './errors.ts';
 import { forecastMeter, periodMs, type ForecastResult } from './forecast.ts';
 import { CAPS_VALUE_SCHEMA, LINE_VALUE_SCHEMA, MARGIN_VALUE_SCHEMA, PERIOD_VALUE_SCHEMA, UNIT_VALUE_SCHEMA, isPeriod, isPolicy, isUnit, readCaps, type BudgetCap, type MeterPeriod, type MeterUnit } from './fields.ts';
@@ -17,6 +17,7 @@ const WORKSPACE_LIMIT = 10_000;
 const HOLD_APPROVAL = 'budget-hold-raise';
 const IDENTIFIER = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/u;
 const APPROVAL_PREVIEW_TAG = 'budget-hold-raise-preview';
+const DECIMAL_PLACES = 324;
 
 /** A tracker-bound SDK client and its effective author. */
 export interface BudgetHost {
@@ -70,7 +71,7 @@ export const meterType = { name: METER_TYPE, folder: 'budget-meters', descriptio
 
 /** Create a client for a directory tracker. Git is optional. */
 export function createBudgetHost(pmRoot: string, author: string): BudgetHost {
-  return { pmRoot, author, client: new PmClient({ pmRoot, author, noExtensions: true }) };
+  return { pmRoot, author, client: new PmClient({ pmRoot, author }) };
 }
 
 /** Bind the command host's authorized client. */
@@ -112,7 +113,7 @@ export function iso(value: string): string {
 /** Accept bounded finite numbers in the numeric domain of one measure. */
 export function amount(value: number, minimum = 0): number {
   if (!Number.isFinite(value) || value < minimum || Math.abs(value) > Number.MAX_SAFE_INTEGER) {
-    reject('invalid_input', 'Amount is outside the supported numeric range', 'Pass a finite amount in the meter unit');
+    reject('invalid_input', `Amount must be between ${minimum} and ${Number.MAX_SAFE_INTEGER}`, 'Pass a finite amount in the meter unit within that range');
   }
   return value;
 }
@@ -141,12 +142,12 @@ async function itemFor(host: BudgetHost, id: string) {
 }
 
 /** Require a certified workspace before producing exact cross-item sums. */
-async function corpus(host: BudgetHost): Promise<ItemMetadata[]> {
+async function corpus(host: BudgetHost) {
   try {
     const { items } = await host.client.listAllComplete();
-    const { warnings } = await readSettingsWithMetadata(host.pmRoot);
+    const { settings, warnings } = await readSettingsWithMetadata(host.pmRoot);
     if (items.length <= Math.min(WORKSPACE_LIMIT, host.readLimit ?? WORKSPACE_LIMIT) &&
-      !warnings.some(warning => warning.startsWith('settings_read_'))) return items;
+      !warnings.some(warning => warning.startsWith('settings_read_'))) return { items, settings };
   } catch (error) {
     const incomplete = error instanceof PmCompleteListValidationError || refusalCode(error) === 'list_source_incomplete';
     if (!incomplete) throw error;
@@ -164,7 +165,8 @@ function meterFrom(item: Pick<ItemMetadata, 'id'> & Record<string, unknown>): Me
 
 /** List all configured meters in name order. */
 export async function listMeters(host: BudgetHost): Promise<MeterRecord[]> {
-  return (await corpus(host)).filter(item => item.type === METER_TYPE).map(meterFrom).sort((a, b) => a.name.localeCompare(b.name));
+  const { items } = await corpus(host);
+  return items.filter(item => item.type === METER_TYPE).map(meterFrom).sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /** Produce a portable, deterministic lookup ID for a meter name. */
@@ -317,22 +319,34 @@ export async function addSpend(host: BudgetHost, input: { readonly item: string;
   await boundary?.('after_append');
   await boundary?.('before_read_back');
   const entries = await readEvents(host, item.id, 'budget_spend');
-  return { id: item.id, operation: event.op, replayed, spent: sumMeter(entries, meter.name), line: lineFrom(entries, readCaps(item.budget_caps)) };
+  return { id: item.id, operation: event.op, replayed, spent: asNumber(sumMeter(entries, meter.name)), line: lineFrom(entries, readCaps(item.budget_caps)) };
+}
+
+/** Convert a finite number's decimal spelling to units of 1e-324. */
+function decimal(value: number): bigint {
+  const [digits, exponent = '0'] = String(value).split('e');
+  const [whole, fraction = ''] = digits.split('.');
+  return BigInt(whole + fraction) * 10n ** BigInt(DECIMAL_PLACES + Number(exponent) - fraction.length);
+}
+
+/** Convert an exact decimal total to the public numeric result. */
+function asNumber(value: bigint): number {
+  return Number(`${value}e-${DECIMAL_PLACES}`);
 }
 
 /** Sum just one meter without mixing units. */
-function sumMeter(events: readonly StoredEvent[], meter: string): number {
-  return events.reduce((sum, event) => event.meter === meter ? sum + event.amount : sum, 0);
+function sumMeter(events: readonly StoredEvent[], meter: string): bigint {
+  return events.reduce((sum, event) => event.meter === meter ? sum + decimal(event.amount) : sum, 0n);
 }
 
 /** Project a live derived line using the merge-safe ledger and cap fields. */
 function lineFrom(events: readonly StoredEvent[], caps: readonly BudgetCap[]): string {
-  const meters = new Map<string, number>();
-  for (const event of events) meters.set(event.meter, (meters.get(event.meter) ?? 0) + event.amount);
-  for (const cap of caps) if (!meters.has(cap.meter)) meters.set(cap.meter, 0);
+  const meters = new Map<string, bigint>();
+  for (const event of events) addTotal(meters, event.meter, decimal(event.amount));
+  for (const cap of caps) if (!meters.has(cap.meter)) meters.set(cap.meter, 0n);
   return formatBudgetLine([...meters].sort(([a], [b]) => a.localeCompare(b)).map(([meter, spent]) => {
     const cap = caps.find(entry => entry.meter === meter);
-    return { meter, spent, limit: cap?.limit ?? null, policy: cap?.policy ?? null };
+    return { meter, spent: asNumber(spent), limit: cap?.limit ?? null, policy: cap?.policy ?? null };
   }));
 }
 
@@ -436,25 +450,25 @@ async function scopeRoot(host: BudgetHost, input: { readonly item?: string; read
 export async function statusOf(host: BudgetHost, input: { readonly item?: string; readonly epic?: string; readonly tag?: string; readonly limit: number }) {
   const limit = rowLimit(input.limit);
   const root = await scopeRoot(host, input);
-  const items = await corpus(host);
+  const { items } = await corpus(host);
   const ids = root ? new Set([root, ...relatives(graphFor(items), root, 'down')]) : undefined;
   const scope = selectTag(items, input.tag).filter(item => ids?.has(item.id) ?? item.type !== METER_TYPE);
-  const direct = new Map<string, number>();
-  const totals = new Map<string, number>();
+  const direct = new Map<string, bigint>();
+  const totals = new Map<string, bigint>();
   const contributors: { id: string; meter: string; amount: number }[] = [];
   for (const item of scope) {
-    const aggregates = new Map<string, number>();
-    for (const event of eventsFrom(item.notes ?? [], 'budget_spend')) addTotal(aggregates, event.meter, event.amount);
+    const aggregates = new Map<string, bigint>();
+    for (const event of eventsFrom(item.notes ?? [], 'budget_spend')) addTotal(aggregates, event.meter, decimal(event.amount));
     for (const [meter, value] of aggregates) {
       addTotal(totals, meter, value);
       if (item.id === root) addTotal(direct, meter, value);
-      contributors.push({ id: item.id, meter, amount: value });
+      contributors.push({ id: item.id, meter, amount: asNumber(value) });
     }
   }
   const caps = readCaps(items.find(item => item.id === root)?.budget_caps);
   const rows = [...new Set([...totals.keys(), ...caps.map(cap => cap.meter)])].sort().map(meter => {
     const cap = caps.find(entry => entry.meter === meter);
-    return { meter, spent: totals.get(meter) ?? 0, direct: direct.get(meter) ?? 0, limit: cap?.limit ?? null, policy: cap?.policy ?? null };
+    return { meter, spent: asNumber(totals.get(meter) ?? 0n), direct: asNumber(direct.get(meter) ?? 0n), limit: cap?.limit ?? null, policy: cap?.policy ?? null };
   });
   const top = [...totals.keys()].sort().flatMap(meter => contributors.filter(row => row.meter === meter)
     .sort((a, b) => b.amount - a.amount || a.id.localeCompare(b.id)).slice(0, limit));
@@ -462,8 +476,8 @@ export async function statusOf(host: BudgetHost, input: { readonly item?: string
 }
 
 /** Add a measured amount to a keyed total. */
-function addTotal(totals: Map<string, number>, key: string, value: number): void {
-  totals.set(key, (totals.get(key) ?? 0) + value);
+function addTotal(totals: Map<string, bigint>, key: string, value: bigint): void {
+  totals.set(key, (totals.get(key) ?? 0n) + value);
 }
 
 /** Evaluate all enclosing caps and the sampled forecast before admitting a launch. */
@@ -471,7 +485,10 @@ export async function gateStored(host: BudgetHost, input: { readonly item: strin
   const estimate = amount(input.estimate);
   const meter = await showMeter(host, input.meter);
   const { item } = await itemFor(host, input.item);
-  const items = await corpus(host);
+  const { items, settings } = await corpus(host);
+  if (isTerminalStatus(String(item.status), resolveRuntimeStatusRegistry(settings.schema))) {
+    reject('item_terminal', 'This item is closed or canceled', 'Choose an open item or reopen this one before launching work');
+  }
   const graph = graphFor(items);
   const byId = new Map(items.map(row => [row.id, row]));
   const checks = [];
@@ -479,12 +496,13 @@ export async function gateStored(host: BudgetHost, input: { readonly item: strin
     const cap = readCaps(byId.get(id)?.budget_caps).find(entry => entry.meter === meter.name);
     if (!cap) continue;
     const spend = [id, ...relatives(graph, id, 'down')].reduce((sum, child) =>
-      sum + sumMeter(eventsFrom(byId.get(child)?.notes ?? [], 'budget_spend'), meter.name), 0);
-    checks.push({ id, spent: spend, limit: cap.limit, policy: cap.policy, exceeded: spend + estimate > cap.limit });
+      sum + sumMeter(eventsFrom(byId.get(child)?.notes ?? [], 'budget_spend'), meter.name), 0n);
+    checks.push({ id, spent: asNumber(spend), limit: cap.limit, policy: cap.policy, exceeded: spend + decimal(estimate) > decimal(cap.limit) });
   }
   if (checks.some(check => check.exceeded && check.policy === 'hold')) reject('budget_exceeded', 'The estimate exceeds an applicable hold cap', 'Reduce the estimate or get a hold budget approval');
   if (meter.period === 'none') return { admit: true, checks };
   const forecast = await forecastStored(host, { ...input, extraUsed: estimate });
+  if (forecast.reason === 'missing_capacity') reject('forecast_unsampled', 'This meter has no capacity for the current window', 'Record a sample with pm budget sample and pass --capacity in the meter unit');
   if (!forecast.sampled) reject('forecast_unsampled', 'No usable forecast exists for this meter', 'Record a sample and configure a reset anchor');
   if (forecast.verdict === 'over' || !forecast.sessions_admitted) {
     if (!forecast.budget_line_ok) reject('window_over_forecast', 'The estimate puts use above the budget line for this point in the window', 'Wait for reset or for a slower reading, reduce the estimate, or select another meter');
@@ -503,10 +521,10 @@ export async function reportStored(host: BudgetHost, input: { readonly since?: s
   const since = input.since === undefined ? '' : iso(input.since);
   const requestedMeter = input.meter === undefined ? undefined : identifier(input.meter, 'meter');
   if (!REPORT_GROUPS.some(group => group === input.by)) reject('invalid_input', 'Unknown report dimension', 'Use --by item, epic, tag, author or meter');
-  const items = await corpus(host);
+  const { items } = await corpus(host);
   const graph = graphFor(items);
   const epics = new Set(items.filter(item => item.type === 'Epic').map(item => item.id));
-  const totals = new Map<string, { key: string; meter: string; unit: MeterUnit; amount: number }>();
+  const totals = new Map<string, { key: string; meter: string; unit: MeterUnit; amount: bigint }>();
   for (const item of selectTag(items, input.tag)) {
     const events = eventsFrom(item.notes ?? [], 'budget_spend');
     if (!events.length) continue;
@@ -518,12 +536,12 @@ export async function reportStored(host: BudgetHost, input: { readonly since?: s
       ];
       for (const key of keys) {
         const id = JSON.stringify([event.meter, key]);
-        totals.set(id, { key, meter: event.meter, unit: event.unit, amount: (totals.get(id)?.amount ?? 0) + event.amount });
+        totals.set(id, { key, meter: event.meter, unit: event.unit, amount: (totals.get(id)?.amount ?? 0n) + decimal(event.amount) });
       }
     }
   }
-  const rows = [...totals.values()].sort((a, b) => a.meter.localeCompare(b.meter) || b.amount - a.amount || a.key.localeCompare(b.key));
-  return { rows: rows.slice(0, limit), omitted: Math.max(0, rows.length - limit) };
+  const rows = [...totals.values()].sort((a, b) => a.meter.localeCompare(b.meter) || Math.sign(Number(b.amount - a.amount)) || a.key.localeCompare(b.key));
+  return { rows: rows.slice(0, limit).map(row => ({ ...row, amount: asNumber(row.amount) })), omitted: Math.max(0, rows.length - limit) };
 }
 
 /** Prepare an inert budget context line from a native item's note collection. */
