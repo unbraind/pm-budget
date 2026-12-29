@@ -1,0 +1,23 @@
+id: pm-budget-authenticated-checks
+title: The first CI run fails at an anonymous GitHub request
+description: "A test compares the pinned release workflow with the public tags of pm-ops. Without a token GitHub answers 403 after a few requests per hour, so test (26) failed on the first commit."
+type: Issue
+status: closed
+priority: 1
+tags: []
+created_at: "2026-12-29T19:47:00.918Z"
+updated_at: "2026-12-29T19:47:13.717Z"
+closed_at: "2026-12-29T19:47:10.873Z"
+completed_at: "2026-12-29T19:47:10.873Z"
+author: claude-orchestrator
+estimated_minutes: 15
+acceptance_criteria: Tests and release gates use the token of the run
+repro_steps: gh run list -R unbraind/pm-budget --workflow CI
+resolution: "The steps with npm test and release:check in ci.yml and ci-deep.yml have GH_TOKEN."
+expected_result: The run is green
+actual_result: The workflow tests pass locally
+files[2]{path,scope}:
+  .github/workflows/ci-deep.yml,project
+  .github/workflows/ci.yml,project
+close_reason: "The first CI run fails at an anonymous GitHub request: repaired"
+body: ""

@@ -27,7 +27,9 @@ try {
   }
   const preload = join(output, 'collect.mjs');
   writeFileSync(preload, "import {writeFileSync} from 'node:fs';process.on('exit',()=>writeFileSync(new URL('./raw-'+process.pid+'.json',import.meta.url),JSON.stringify(globalThis.__coverage__||{})));\n");
-  const env = testEnvironment(npmEnvironment(process.env));
+  // npmEnvironment drops every token. A test reads the public tags of pm-ops, which GitHub allows only a few times per hour without one.
+  const token = Object.fromEntries(Object.entries(process.env).filter(([key]) => key === 'GH_TOKEN'));
+  const env = { ...testEnvironment(npmEnvironment(process.env)), ...token };
   const nodeOptions = `${env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(preload).href}`.trim();
   const result = spawnSync(process.execPath, ['--test', '--test-concurrency=2', '--test-reporter=spec', ...readdirSync('test').filter(name => name.endsWith('.test.ts')).map(name => `test/${name}`)], { cwd: root, env: { ...env, NODE_OPTIONS: nodeOptions }, encoding:'utf8',maxBuffer:8*1024*1024 });
   process.stdout.write(result.stdout);process.stderr.write(result.stderr);
