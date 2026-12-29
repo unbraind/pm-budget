@@ -1,0 +1,12 @@
+id: pm-budget-report-number-precision
+title: Expose exact totals beyond JSON number precision
+description: "Inputs and numeric response fields use JavaScript numbers. A cap of 9007199254740991 plus an estimate of 0.25 demonstrated lost precision before the hold comparison was fixed. Exact decimal cap checks now refuse the overrun, but a total that large plus a fractional entry still rounds in report output. Add a documented exact output representation without changing existing numeric fields."
+type: Issue
+status: open
+priority: 2
+tags: []
+created_at: "2026-12-29T23:19:59.608Z"
+updated_at: "2026-12-29T23:19:59.608Z"
+author: codex-agent
+parent: pm-budget-release
+body: ""

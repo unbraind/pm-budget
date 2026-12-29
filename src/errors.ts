@@ -4,6 +4,7 @@ import { EXIT_CODE, createPmCliExpectedError } from '@unbrained/pm-cli/sdk/core'
 export const REFUSAL_CODES = [
   'invalid_input',
   'not_found',
+  'item_terminal',
   'privacy_refused',
   'forecast_unsampled',
   'forecast_window',
