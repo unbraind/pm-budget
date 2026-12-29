@@ -2,14 +2,19 @@ id: pm-qw69
 title: Prepare pm-budget for its first public push
 description: "Replace the owner-derived quota and launch fixture with a seeded synthetic corpus and independent brute-force expectations, remove every figure quoted from it, bring dependencies and workflows to current fleet state, drop local leftovers from version control, exercise the packed package like a user, and rewrite the README in plain language."
 type: Feature
-status: in_progress
+status: closed
 priority: 1
 tags: []
 created_at: "2026-12-22T18:22:40.648Z"
-updated_at: "2026-12-22T20:40:27.982Z"
+updated_at: "2026-12-29T22:20:22.217Z"
+closed_at: "2026-12-29T22:20:20.773Z"
+completed_at: "2026-12-29T22:20:20.773Z"
 author: pi-glm
 acceptance_criteria: "No real usage or quota data or figures derived from it remain in the tree; synthetic fixture with brute-force expected verdicts; release:check passes under npm and Bun; workflows SHA-pinned with an approval-gated release."
 parent: pm-budget-release
+resolution: Published as one clean root commit (45c35ea) with synthetic fixtures; the old private history stays private
+expected_result: "No owner-derived data in the tree, gates green with npm and Bun, release behind an approval"
+actual_result: "CI Deep run 52601616979 passes the full gate with npm and Bun on Node 22 and 26; PM_RELEASE_APPROVED is not set, so nothing is published to npm yet"
 comments[5]{created_at,author,text}:
   "2026-12-22T18:22:47.871Z",pi-glm,"Plan: (1) seed a synthetic weekly-window corpus in test support and compute expected verdicts by brute force in the test; delete the real fixture, both evidence documents and every quoted figure. (2) Update to the dependency and workflow state of the newest fleet packages. (3) Untrack local leftovers. (4) Exercise the packed package in a scratch project. (5) Rewrite the README."
   "2026-12-22T18:53:55.937Z",pi-glm,"Synthetic corpus landed: generator in test/support, brute-force oracle test, packed CLI acceptance; real fixture, both evidence documents and the old replay script deleted; the two tracker comments and three links quoting old figures were redacted and resealed. Dependencies now at the current fleet toolchain (pm 2026.12.20, pm-ops and pm-changelog 2026.12.22, TypeScript 7.1.2); jscpd stays 5.4.3 because 5.4.4 breaks the pm-ops duplication gate. Workflows follow the newest small-package set: SHA-pinned actions, repository guards, pm-github 2026.12.19 sync and closeout callers, Daily Release caller at pm-ops v2026.12.22 gated on PM_RELEASE_APPROVED == 'true', plus the prepare hook that installs merge drivers for CI health. README rewritten in plain language. Found by use: the gate refusal always said 'exceeds the window forecast' even when the budget line or session count was the cause; the message now names the actual rule. No *.local or coverage files were tracked; ignore rules already cover them. Merge drivers were installed into this worktree's config so strict tracker health passes here."
@@ -31,4 +36,5 @@ tests[5]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   "npm run release:check",project,pi-glm,"2026-12-22T19:51:17.466Z",local_mutation,prepare/public-repository
   "bun run release:check",project,pi-glm,"2026-12-22T19:51:18.502Z",local_mutation,prepare/public-repository
   "npm run test:evidence",project,pi-glm,"2026-12-22T19:51:19.429Z",local_mutation,prepare/public-repository
+close_reason: pm-budget is public since 2026-12-29
 body: ""
