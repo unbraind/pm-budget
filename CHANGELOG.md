@@ -6,6 +6,10 @@
 
 - Prepare pm-budget for its first public push ([pm-qw69](https://github.com/unbraind/pm-budget/blob/main/.agents/pm/features/pm-qw69.toon))
 
+### Fixed
+
+- The first CI run fails at an anonymous GitHub request ([pm-budget-authenticated-checks](https://github.com/unbraind/pm-budget/blob/main/.agents/pm/issues/pm-budget-authenticated-checks.toon))
+
 ## 2026.12.11 - 2026-12-11
 
 No changes.
