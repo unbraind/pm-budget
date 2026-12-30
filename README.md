@@ -35,7 +35,7 @@ The example fixes the reading and evaluation times so the gate returns `"admit":
 
 ## Daily use
 
-- **Check a launch.** Launch on exit 0. Exit 4 means a hold cap or the forecast refused the launch. Exit 2 means the input or forecast needs attention, or the item is already terminal. Exit 3 means the item or meter is missing. Exit 1 means tracker data was unavailable. The gate checks a snapshot. Coordinate parallel launches that share a cap.
+- **Check a launch.** Launch on exit 0. Exit 4 means a cap, forecast or write conflict refused the launch. Exit 2 means the input or forecast needs attention, or the item is already terminal. Exit 3 means the item or meter is missing. Exit 1 means tracker data was unavailable.
 - **Record spend.** Use the meter's unit and keep the same `--op` when you retry a write. Use a new ref and a negative amount for a correction. You can record final spend on a closed item. Deleting an item removes its spend from live totals.
 - **Set a cap.** `pm budget set task-1 --meter team-weekly --limit 12 --policy warn` warns when an estimate exceeds the cap. A `hold` cap refuses it. Caps include descendants. `pm budget clear task-1 --meter team-weekly` clears the cap. Loosening or clearing a hold needs [reviewer approval](ARCHITECTURE.md#hold-approvals).
 - **Check totals.** `pm budget status` accepts an item, `--epic` or `--tag`. `pm budget report --by item --limit 10` groups spend by item. Other groups are `epic`, `tag`, `author` and `meter`. Each amount keeps its meter and unit.
@@ -43,6 +43,15 @@ The example fixes the reading and evaluation times so the gate returns `"admit":
 - **Import a saved reading.** `pm budget import` accepts `codexbar`, `claude-statusline` or `gh-actions-usage` through `--from`. Give it a file or `-` for stdin, and reuse the same `--at` on retries.
 
 Run `pm budget --help` for commands and `pm budget gate --help` for flags. Budget commands accept `--json`. A launch script is in [docs/examples/launch-gate.sh](docs/examples/launch-gate.sh).
+
+Use `--reserve` to hold headroom when agents launch in parallel. Retry with the same ref and inputs. The hold counts against the meter forecast and enclosing caps until spend with the same `--op`, `pm budget release` with that ref, or expiry. `--ttl` is in seconds and defaults to 900. `pm budget status` shows open holds. An ordinary gate checks headroom without reserving it.
+
+```sh
+pm budget meter add launch-minutes --unit minutes --period none
+pm budget set task-1 --meter launch-minutes --limit 5 --policy hold
+pm budget gate task-1 --meter launch-minutes --estimate 2 --reserve launch-1 --ttl 900
+pm budget spend task-1 --meter launch-minutes --amount 1.5 --op launch-1
+```
 
 ## SDK and MCP
 

@@ -6,14 +6,14 @@ import { createExtensionTestHarness } from '@unbrained/pm-cli/sdk/testing';
 import extension, { createBudgetHost } from '../../dist/index.js';
 
 /** Real scratch tracker with isolated local writes and disabled telemetry. */
-export async function scratchTracker(t: TestContext) {
+export async function scratchTracker(t: TestContext, prefix = 'lab') {
   const root = await mkdtemp(join(tmpdir(), 'pm-budget-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   process.env.PM_TELEMETRY_DISABLED = '1';
   process.env.PM_SENTRY_DISABLED = '1';
   const pmRoot = join(root, '.agents', 'pm');
   const host = createBudgetHost(pmRoot, 'budget-test');
-  await host.client.init('lab', { defaults: true, agentGuidance: 'skip' });
+  await host.client.init(prefix, { defaults: true, agentGuidance: 'skip' });
   return { root, pmRoot, host };
 }
 

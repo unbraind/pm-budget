@@ -12,6 +12,8 @@ The operation key is scoped to an owner and event type. A repeated key with iden
 
 Package locks serialize cooperating writers. The SDK revision precondition binds each append and cap update to the preceding native read. Note collections and their tracker history use pm's existing merge semantics. Spend corrections append compensation. The context line is computed from current notes and caps, so it remains derivable after a merge or interruption. A payload conflict on a reused operation ref fails closed.
 
+A tracker-wide budget lease serializes admission with other budget writes. The gate reads the hierarchy, caps, samples and open holds before appending one reservation note on the launch item. Ancestor caps include holds in their subtree and meter forecasts include every open hold on the meter. A matching spend or release ends a hold in the same item ledger. Expiry is evaluated at read time. This coordination applies to callers sharing one tracker and using the package's budget commands or SDK.
+
 ## Hold approvals
 
 A maintainer registers a single native review policy scoped to a preview-only tag. The tag is supplied to the policy check and stays out of stored items. The reviewer must be a different workflow actor from the requester.

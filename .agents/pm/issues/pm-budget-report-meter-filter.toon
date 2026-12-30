@@ -6,7 +6,14 @@ status: open
 priority: 2
 tags: []
 created_at: "2026-12-29T23:19:48.332Z"
-updated_at: "2026-12-29T23:19:48.332Z"
+updated_at: "2026-12-30T00:14:42.157Z"
 author: codex-agent
 parent: pm-budget-release
+comments[1]{created_at,author,text}:
+  "2026-12-30T00:14:06.704Z",codex-agent,"The regression failed on baseline because a typo returned an empty report. The linked test passes after validating against the complete meter catalog and all live item spend before applying report filters. It covers an empty defined meter, a typo, and a removed meter with existing spend even when the report filter matches no items."
+files[2]{path,scope}:
+  src/store.ts,project
+  test/report-meter.test.ts,project
+tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-concurrency=2 test/report-meter.test.ts,project,60,codex-agent,"2026-12-30T00:10:18.589Z",local_mutation,feat/launch-reservations
 body: ""

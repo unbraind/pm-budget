@@ -6,7 +6,20 @@ status: open
 priority: 2
 tags: []
 created_at: "2026-12-29T23:21:00.572Z"
-updated_at: "2026-12-29T23:21:00.572Z"
+updated_at: "2026-12-30T00:17:40.579Z"
 author: codex-agent
 parent: pm-budget-release
+comments[3]{created_at,author,text}:
+  "2026-12-29T23:59:26.816Z",codex-agent,"Use one directory tracker lock for budget mutations and the admission read plus reservation append. A single native note on the launch item contributes through the current hierarchy. Spend and release close it by ref in the ledger, and expiry is resolved at read time."
+  "2026-12-30T00:14:00.158Z",codex-agent,"Revert proof: with baseline dist, all eight synchronized processes admitted against one unit and the reservation forecast command rejected the new input. The fixed linked tests pass 2 of 2. Exactly one process admitted and exited before spend, seven returned budget_exceeded, a fresh process replayed and settled the winner, and the forecast test verified release, expiry, meter isolation and invalid inputs. A targeted forecast revert failed on the negative estimate assertion and the final linked run passed. The packed README flow also passed through reservation, settlement and explicit release on pm 2026.12.29."
+  "2026-12-30T00:17:40.577Z",codex-agent,"The final linked run also covers a task whose valid id matches the original lease name. Reverting the reserved lease name caused a native item-lock conflict while writing that task. The package now uses a lease key outside the item id namespace, and both linked reservation tests pass."
+files[3]{path,scope}:
+  src/commands.ts,project
+  src/store.ts,project
+  test/reservations.test.ts,project
+tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-concurrency=2 test/reservations.test.ts,project,160,codex-agent,"2026-12-30T00:09:54.473Z",local_mutation,feat/launch-reservations
+docs[2]{path,scope}:
+  ARCHITECTURE.md,project
+  README.md,project
 body: ""
