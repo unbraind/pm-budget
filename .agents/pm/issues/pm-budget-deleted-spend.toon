@@ -6,7 +6,10 @@ status: open
 priority: 2
 tags: []
 created_at: "2026-12-29T23:19:32.918Z"
-updated_at: "2026-12-29T23:19:32.918Z"
+updated_at: "2026-12-30T00:14:52.545Z"
 author: codex-agent
 parent: pm-budget-release
+comments[2]{created_at,author,text}:
+  "2026-12-29T23:59:29.052Z",codex-agent,"Keep the live report behavior until history-backed reporting has a completeness contract. Design: enumerate deleted identities and certify their history since the requested cutoff, recover spend and grouping metadata from the last pre-delete state, merge with live items by canonical id, and label deleted rows. Specify restore, purge and incomplete-history behavior before integrating; per-item history reads alone cannot prove coverage of deleted identities."
+  "2026-12-30T00:14:12.102Z",codex-agent,"The public readHistoryAnalyticsWindow returns bounded events with a receipt, and getItemAt reconstructs one known item at a point in history. A follow-up should certify deleted-item enumeration across the requested time range, verify and replay each retained deletion stream, and expose deleted rows separately within each grouping. A restored live id should contribute once from its live snapshot. If history is truncated or purged, emit a partial-source receipt instead of implying a complete total."
 body: ""
