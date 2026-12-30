@@ -6,7 +6,7 @@ import { resolveExtensionFlagValueContract, type FlagDefinition } from '@unbrain
 import { parseImport, type ImportSource } from './adapters.ts';
 import { registerBudgetContext } from './context.ts';
 import { reject } from './errors.ts';
-import { meterType, addMeter, addSpend, amount, clearBudget, forecastStored, gateStored, hostFrom, iso, listMeters, recordSample, reportStored, rowLimit, setBudget, showMeter, statusOf, type BudgetHost } from './store.ts';
+import { meterType, addMeter, addSpend, amount, clearBudget, forecastStored, gateStored, hostFrom, iso, listMeters, recordSample, releaseReservation, reportStored, rowLimit, setBudget, showMeter, statusOf, type BudgetHost } from './store.ts';
 
 const INPUT_LIMIT = 256 * 1024;
 
@@ -73,6 +73,7 @@ const revision = flag('revision', 'string', 'Expected item hash');
 const now = flag('now', 'string', 'ISO evaluation time');
 const sessions = flag('sessions', 'number', 'Number of additional sessions');
 const tag = flag('tag', 'string', 'Filter by tracker tag');
+const reserve = flag('reserve', 'string', 'Launch reservation ref');
 
 const definitions = {
   'meter add': {
@@ -95,14 +96,17 @@ const definitions = {
   },
   clear: { description: 'Clear a cap', args: [arg('item')], flags: [meter, revision], example: 'pm budget clear work-1 --meter codex-weekly' },
   status: {
-    description: 'Read spend and cap rollups', args: [arg('item', false)], flags: [flag('epic', 'string', 'Scope to an Epic'), tag, limit], rows: ['rows', 'top'],
+    description: 'Read spend, caps and open reservations', args: [arg('item', false)], flags: [flag('epic', 'string', 'Scope to an Epic'), tag, limit], rows: ['rows', 'top', 'reservations'],
     example: 'pm budget status --epic work-1',
   },
   forecast: { description: 'Project a quota window to reset', args: [arg('meter')], flags: [sessions, now], rows: [], example: 'pm budget forecast codex-weekly --sessions 2' },
   gate: {
-    description: 'Admit or refuse an estimated launch', args: [arg('item')], rows: ['checks'], flags: [meter, flag('estimate', 'number', 'Expected use in meter units', true), now, sessions],
+    description: 'Admit or refuse a launch and optionally reserve its estimate', args: [arg('item')],
+    flags: [meter, flag('estimate', 'number', 'Expected use in meter units', true), now, sessions, reserve, flag('ttl', 'number', 'Reservation lifetime in seconds, default 900')],
     example: 'pm budget gate work-1 --meter codex-weekly --estimate 2',
   },
+  release: { description: 'Release a launch reservation without recording spend', args: [arg('item')], flags: [meter, flag('reserve', 'string', 'Launch reservation ref', true)],
+    example: 'pm budget release work-1 --meter codex-weekly --reserve launch-1' },
   import: {
     description: 'Import one quota snapshot from disk or stdin', args: [arg('file')], flags: [flag('from', 'string', 'codexbar, claude-statusline or gh-actions-usage', true), at],
     example: 'pm budget import --from codexbar quota.txt',
@@ -172,7 +176,8 @@ export async function executeBudgetCommand(host: BudgetHost, command: BudgetComm
     case 'clear': return clearBudget(host, cap);
     case 'status': return paginate(await statusOf(host, { item: optional('item'), epic: optional('epic'), tag: optional('tag'), limit: maxRows() }));
     case 'forecast': return forecastStored(host, { meter: selectedMeter, ...time });
-    case 'gate': return gateStored(host, { item, meter: selectedMeter, estimate: number('estimate'), ...time });
+    case 'gate': return gateStored(host, { item, meter: selectedMeter, estimate: number('estimate'), ...time, reserve: optional('reserve'), ttl: optionalNumber('ttl') });
+    case 'release': return releaseReservation(host, { item, meter: selectedMeter, reserve: text('reserve') });
     case 'import': {
       const from = text('from');
       if (from !== 'codexbar' && from !== 'claude-statusline' && from !== 'gh-actions-usage') {

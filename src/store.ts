@@ -3,7 +3,7 @@ import { readSettingsWithMetadata } from '@unbrained/pm-cli/sdk';
 import { PmClient } from '@unbrained/pm-cli/sdk/core';
 import { parseWorkflowPolicyDocument } from '@unbrained/pm-cli/sdk/governance';
 import { parseStringFilterSet } from '@unbrained/pm-cli/sdk/query';
-import { acquireLock, isTerminalStatus, PmCompleteListValidationError, resolveRuntimeStatusRegistry, type GetResult, type ItemMetadata, type NotesResult } from '@unbrained/pm-cli/sdk/runtime';
+import { acquireLock, acquireLockLease, isTerminalStatus, PmCompleteListValidationError, resolveRuntimeStatusRegistry, type GetResult, type ItemMetadata, type NotesResult } from '@unbrained/pm-cli/sdk/runtime';
 import { reject, isMissingItem, refusalCode } from './errors.ts';
 import { forecastMeter, periodMs, type ForecastResult } from './forecast.ts';
 import { CAPS_VALUE_SCHEMA, LINE_VALUE_SCHEMA, MARGIN_VALUE_SCHEMA, PERIOD_VALUE_SCHEMA, UNIT_VALUE_SCHEMA, isPeriod, isPolicy, isUnit, readCaps, type BudgetCap, type MeterPeriod, type MeterUnit } from './fields.ts';
@@ -39,7 +39,7 @@ export interface MeterRecord {
 
 /** Record shared by sample and spend collections. */
 export interface BudgetEvent {
-  readonly type: 'budget_sample' | 'budget_spend';
+  readonly type: 'budget_sample' | 'budget_spend' | 'budget_reservation' | 'budget_release';
   readonly op: string;
   readonly meter: string;
   readonly amount: number;
@@ -48,6 +48,8 @@ export interface BudgetEvent {
   readonly source: string;
   readonly capacity?: number;
   readonly resets_at?: string;
+  readonly expires_at?: string;
+  readonly sessions?: number;
   readonly run?: string;
   readonly evidence?: string;
 }
@@ -213,9 +215,13 @@ export async function addMeter(host: BudgetHost, input: { readonly name: string;
 
 /** Read one named meter. */
 export async function showMeter(host: BudgetHost, name: string): Promise<MeterRecord> {
-  const found = await findMeter(host, identifier(name, 'meter'));
-  if (!found) reject('not_found', 'Meter was not found', 'Define the meter with pm budget meter add');
-  return found;
+  return requireFound(await findMeter(host, identifier(name, 'meter')), 'Meter was not found', 'Define the meter with pm budget meter add');
+}
+
+/** Require a record from a tracker lookup. */
+function requireFound<T>(record: T | undefined, message: string, remedy: string): T {
+  if (record === undefined) reject('not_found', message, remedy);
+  return record;
 }
 
 /** Convert the SDK's structured notes into typed append-only records. */
@@ -226,6 +232,7 @@ function eventsFrom(notes: NonNullable<ItemMetadata['notes']>, type: BudgetEvent
     const event = note.data as Partial<BudgetEvent> | undefined;
     if (!event || event.type !== type || typeof event.op !== 'string' || typeof event.meter !== 'string' || !IDENTIFIER.test(event.meter) ||
       typeof event.amount !== 'number' || !Number.isFinite(event.amount) || typeof event.at !== 'string' ||
+      (type === 'budget_reservation' && (typeof event.expires_at !== 'string' || !Number.isFinite(Date.parse(event.expires_at)))) ||
       typeof event.source !== 'string' || typeof event.unit !== 'string' || !isUnit(event.unit)) {
       reject('invalid_record', 'A budget ledger record is invalid', 'Inspect the structured budget notes and tracker history');
     }
@@ -241,8 +248,8 @@ function eventsFrom(notes: NonNullable<ItemMetadata['notes']>, type: BudgetEvent
 function sameEvent(left: BudgetEvent, right: BudgetEvent): boolean {
   return left.type === right.type && left.op === right.op && left.meter === right.meter &&
     left.amount === right.amount && left.at === right.at && left.unit === right.unit &&
-    left.source === right.source && left.capacity === right.capacity && left.resets_at === right.resets_at &&
-    left.run === right.run && left.evidence === right.evidence;
+    left.source === right.source && left.capacity === right.capacity && left.resets_at === right.resets_at && left.expires_at === right.expires_at &&
+    left.sessions === right.sessions && left.run === right.run && left.evidence === right.evidence;
 }
 
 /** Read a single item's bounded ledger through native notes. */
@@ -267,22 +274,27 @@ export type SpendStep = (typeof SPEND_STEPS)[number];
 /** Optional test or instrumentation hook. */
 export type SpendBoundary = (step: SpendStep) => Promise<void> | void;
 
-/** Return the native append receipt, refusing an operation key reused for different content. */
-async function appendEvent(host: BudgetHost, id: string, candidate: BudgetEvent, autoTime: boolean): Promise<boolean> {
-  return locked(host, id, async () => {
-    const revision = await host.client.readItemRevision(id);
-    const current = await readEvents(host, id, candidate.type);
-    const previous = current.find(event => event.op === candidate.op);
-    const event = previous && autoTime ? { ...candidate, at: previous.at } : candidate;
-    if (previous) {
-      if (!sameEvent(previous, event)) reject('invalid_input', 'Operation ref is already bound to different content', 'Use a new --op or replay the original request');
-      return true;
-    }
-    if (current.length >= ledgerLimit(host)) reject('corpus_incomplete', 'This ledger reached the read limit', 'Record new work on another item or meter');
-    await host.client.withExpectedItemRevisions([{ id, itemHash: revision.item_hash }], () =>
-      host.client.notes(id, { addJson: JSON.stringify(event), ifAbsent: true }));
-    return false;
-  });
+/** Serialize admission with every write that changes budget headroom. */
+async function budgetWrite<T>(host: BudgetHost, operation: () => Promise<T>): Promise<T> {
+  const lease = await acquireLockLease(host.pmRoot, '_pm-budget-writes', 30, host.author, false, false, 45_000,
+    { respectOwner: true, waitPolicy: 'progress', maxWaitMs: 60_000 });
+  try { return await lease.fence(operation); } finally { await lease.release(); }
+}
+
+/** Append under the budget writer lock and the item's native revision guard. */
+async function appendEvent(host: BudgetHost, id: string, candidate: BudgetEvent, autoTime: boolean, expectedHash?: string): Promise<boolean> {
+  const itemHash = expectedHash ?? (await host.client.readItemRevision(id)).item_hash;
+  const current = await readEvents(host, id, candidate.type);
+  const previous = current.find(event => event.op === candidate.op);
+  const event = previous && autoTime ? { ...candidate, at: previous.at } : candidate;
+  if (previous) {
+    if (!sameEvent(previous, event)) reject('invalid_input', 'Operation ref is already bound to different content', 'Use a new ref or replay the original request');
+    return true;
+  }
+  if (current.length >= ledgerLimit(host)) reject('corpus_incomplete', 'This ledger reached the read limit', 'Record new work on another item or meter');
+  await host.client.withExpectedItemRevisions([{ id, itemHash }], () =>
+    host.client.notes(id, { addJson: JSON.stringify(event), ifAbsent: true }));
+  return false;
 }
 
 /** Shared validated operation identity, reading time and source. */
@@ -301,7 +313,7 @@ export async function recordSample(host: BudgetHost, input: { readonly meter: st
   const capacity = input.capacity === undefined ? undefined : amount(input.capacity, Number.MIN_VALUE);
   const resets_at = input.resetsAt === undefined ? undefined : iso(input.resetsAt);
   const meter = await showMeter(host, input.meter);
-  const replayed = await appendEvent(host, meter.id, { ...event, type: 'budget_sample', meter: meter.name, unit: meter.unit, amount: used, capacity, resets_at }, input.at === undefined);
+  const replayed = await budgetWrite(host, () => appendEvent(host, meter.id, { ...event, type: 'budget_sample', meter: meter.name, unit: meter.unit, amount: used, capacity, resets_at }, input.at === undefined));
   return { operation: event.op, replayed, meter: meter.name };
 }
 
@@ -315,7 +327,13 @@ export async function addSpend(host: BudgetHost, input: { readonly item: string;
   const { item } = await itemFor(host, input.item);
   await boundary?.('validated');
   await boundary?.('before_append');
-  const replayed = await appendEvent(host, item.id, { ...event, type: 'budget_spend', meter: meter.name, unit: meter.unit, amount: value, run, evidence }, input.at === undefined);
+  const replayed = await budgetWrite(host, async () => {
+    if (input.op !== undefined) {
+      const reservation = (await readEvents(host, item.id, 'budget_reservation')).find(row => row.op === event.op);
+      if (reservation && reservation.meter !== meter.name) reject('invalid_input', 'The ref belongs to a reservation on another meter', 'Use the reservation meter or a different --op');
+    }
+    return appendEvent(host, item.id, { ...event, type: 'budget_spend', meter: meter.name, unit: meter.unit, amount: value, run, evidence }, input.at === undefined);
+  });
   await boundary?.('after_append');
   await boundary?.('before_read_back');
   const entries = await readEvents(host, item.id, 'budget_spend');
@@ -378,7 +396,7 @@ async function requireHoldApproval(host: BudgetHost, id: string, status: string 
 async function changeBudget(host: BudgetHost, input: { readonly item: string; readonly meter: string; readonly revision?: string }, cap?: BudgetCap) {
   const meter = (await showMeter(host, input.meter)).name;
   const initial = await itemFor(host, input.item);
-  return locked(host, initial.item.id, async () => {
+  return budgetWrite(host, async () => {
     const revision = await host.client.readItemRevision(initial.item.id);
     const { item } = await itemFor(host, initial.item.id);
     const current = readCaps(item.budget_caps);
@@ -420,13 +438,29 @@ function resolveWindow(meter: MeterRecord, events: readonly StoredEvent[], now: 
 
 /** Project a single meter from its bounded sample ledger. */
 export async function forecastStored(host: BudgetHost, input: { readonly meter: string; readonly now?: string; readonly sessions?: number; readonly extraUsed?: number }): Promise<ForecastResult> {
-  const now = iso(input.now ?? new Date().toISOString());
-  if (input.sessions !== undefined && (!Number.isSafeInteger(input.sessions) || input.sessions < 0)) reject('invalid_input', 'Sessions must be a non-negative integer', 'Pass --sessions 1');
   const meter = await showMeter(host, input.meter);
+  const { items } = await corpus(host);
+  const now = Date.now();
+  const reserved = items.flatMap(item => openReservations(item, now));
+  const extra = input.extraUsed ?? 0;
+  const extraUsed = extra < 0 ? extra : extra + asNumber(sumMeter(reserved, meter.name));
+  return forecastAt(host, meter, { ...input, extraUsed });
+}
+
+/** Project with the estimate and reservations from the caller's snapshot. */
+async function forecastAt(host: BudgetHost, meter: MeterRecord, input: { readonly now?: string; readonly sessions?: number; readonly extraUsed?: number }): Promise<ForecastResult> {
+  const now = iso(input.now ?? new Date().toISOString());
+  const sessions = sessionCount(input.sessions);
   const events = await readEvents(host, meter.id, 'budget_sample');
   const window = resolveWindow(meter, events, now);
   const samples = events.map(event => ({ at: event.at, used: event.amount, capacity: event.capacity }));
-  return forecastMeter({ samples, now, window, margin: meter.margin, capacity: meter.unit === 'percent' ? 100 : undefined, sessions: input.sessions, extra_used: input.extraUsed });
+  return forecastMeter({ samples, now, window, margin: meter.margin, capacity: meter.unit === 'percent' ? 100 : undefined, sessions, extra_used: input.extraUsed });
+}
+
+/** Normalize the requested session headroom. */
+function sessionCount(value = 0): number {
+  if (!Number.isSafeInteger(value) || value < 0) reject('invalid_input', 'Sessions must be a non-negative integer', 'Pass --sessions 1');
+  return value;
 }
 
 /** Filter the certified snapshot using the host's string filter parser. */
@@ -453,6 +487,8 @@ export async function statusOf(host: BudgetHost, input: { readonly item?: string
   const { items } = await corpus(host);
   const ids = root ? new Set([root, ...relatives(graphFor(items), root, 'down')]) : undefined;
   const scope = selectTag(items, input.tag).filter(item => ids?.has(item.id) ?? item.type !== METER_TYPE);
+  const now = Date.now();
+  const reservations = scope.flatMap(item => openReservations(item, now).map(event => reservationRow(item.id, event)));
   const direct = new Map<string, bigint>();
   const totals = new Map<string, bigint>();
   const contributors: { id: string; meter: string; amount: number }[] = [];
@@ -472,7 +508,8 @@ export async function statusOf(host: BudgetHost, input: { readonly item?: string
   });
   const top = [...totals.keys()].sort().flatMap(meter => contributors.filter(row => row.meter === meter)
     .sort((a, b) => b.amount - a.amount || a.id.localeCompare(b.id)).slice(0, limit));
-  return { rows: rows.slice(0, limit), top: top.slice(0, limit), omitted: Math.max(0, rows.length - limit) + contributors.length - Math.min(top.length, limit) };
+  return { rows: rows.slice(0, limit), top: top.slice(0, limit), reservations: reservations.slice(0, limit),
+    omitted: Math.max(0, rows.length - limit) + contributors.length - Math.min(top.length, limit) + Math.max(0, reservations.length - limit) };
 }
 
 /** Add a measured amount to a keyed total. */
@@ -480,28 +517,115 @@ function addTotal(totals: Map<string, bigint>, key: string, value: bigint): void
   totals.set(key, (totals.get(key) ?? 0n) + value);
 }
 
-/** Evaluate all enclosing caps and the sampled forecast before admitting a launch. */
-export async function gateStored(host: BudgetHost, input: { readonly item: string; readonly meter: string; readonly estimate: number; readonly now?: string; readonly sessions?: number }) {
+/** Return still-live holds from a single item's native notes. */
+function openReservations(item: ItemMetadata, now: number): StoredEvent[] {
+  const notes = item.notes ?? [];
+  const reservations = eventsFrom(notes, 'budget_reservation');
+  if (!reservations.length) return reservations;
+  const settled = new Set([...eventsFrom(notes, 'budget_spend'), ...eventsFrom(notes, 'budget_release')].map(entry => entry.op));
+  return reservations.filter(entry => Date.parse(entry.expires_at!) > now && !settled.has(entry.op));
+}
+
+/** Render the durable hold coordinates. */
+function reservationRow(id: string, event: BudgetEvent) {
+  return { id, ref: event.op, meter: event.meter, amount: event.amount, expires_at: event.expires_at };
+}
+
+/** Input to a read-only gate or a gate that commits a launch hold. */
+export interface GateInput {
+  readonly item: string;
+  readonly meter: string;
+  readonly estimate: number;
+  readonly now?: string;
+  readonly sessions?: number;
+  readonly reserve?: string;
+  readonly ttl?: number;
+}
+
+/** An admission receipt, with a durable reservation when requested. */
+export interface GateResult {
+  readonly admit: boolean;
+  readonly checks: { id: string; spent: number; reserved?: number; limit: number; policy: BudgetCap['policy']; exceeded: boolean }[];
+  readonly forecast?: ForecastResult;
+  readonly reservation?: ReturnType<typeof reservationRow>;
+  readonly replayed?: boolean;
+}
+
+/** Evaluate admission, optionally reserving the estimate in the same step. */
+export async function gateStored(host: BudgetHost, input: GateInput): Promise<GateResult> {
+  if (input.reserve === undefined) {
+    if (input.ttl !== undefined) reject('invalid_input', 'A TTL needs a reservation ref', 'Pass --reserve REF or omit --ttl');
+    return evaluateGate(host, input);
+  }
+  if (input.now !== undefined) reject('invalid_input', 'A reservation uses the current time', 'Omit --now when reserving');
+  const op = identifier(input.reserve, 'reservation');
+  const ttl = input.ttl ?? 900;
+  if (!Number.isSafeInteger(ttl) || ttl < 1 || ttl > 86_400) reject('invalid_input', 'TTL must be 1 to 86400 whole seconds', 'Pass --ttl 900');
+  const sessions = sessionCount(input.sessions);
+  return budgetWrite(host, () => evaluateGate(host, input, { op, ttl, sessions }));
+}
+
+/** Check a single workspace snapshot before appending a hold to its launch item. */
+async function evaluateGate(host: BudgetHost, input: GateInput, hold?: { readonly op: string; readonly ttl: number; readonly sessions: number }): Promise<GateResult> {
   const estimate = amount(input.estimate);
   const meter = await showMeter(host, input.meter);
   const { item } = await itemFor(host, input.item);
+  const revision = hold && await host.client.readItemRevision(item.id);
   const { items, settings } = await corpus(host);
-  if (isTerminalStatus(String(item.status), resolveRuntimeStatusRegistry(settings.schema))) {
+  const byId = new Map(items.map(row => [row.id, row]));
+  const target = requireFound(byId.get(item.id), 'The launch item was removed during admission', 'Pass an existing item id');
+  if (isTerminalStatus(target.status, resolveRuntimeStatusRegistry(settings.schema))) {
     reject('item_terminal', 'This item is closed or canceled', 'Choose an open item or reopen this one before launching work');
   }
+  const now = Date.now();
+  const reservations = items.flatMap(row => openReservations(row, now).map(event => ({ id: row.id, event })));
+  if (hold) {
+    const notes = target.notes ?? [];
+    const previous = eventsFrom(notes, 'budget_reservation').find(entry => entry.op === hold.op);
+    if (previous) {
+      if (previous.meter !== meter.name || previous.amount !== estimate || previous.sessions !== hold.sessions ||
+        Date.parse(previous.expires_at!) - Date.parse(previous.at) !== hold.ttl * 1000) {
+        reject('invalid_input', 'Reservation ref already has different inputs', 'Replay the original request or use a new ref');
+      }
+      if (!reservations.some(entry => entry.id === item.id && entry.event.op === hold.op)) {
+        reject('invalid_input', 'That reservation is no longer open', 'Use a new reservation ref');
+      }
+      return { admit: true, checks: [], reservation: reservationRow(item.id, previous), replayed: true };
+    }
+    if (eventsFrom(notes, 'budget_spend').some(entry => entry.op === hold.op)) {
+      reject('invalid_input', 'The ref already records a spend', 'Use a new reservation ref');
+    }
+  }
   const graph = graphFor(items);
-  const byId = new Map(items.map(row => [row.id, row]));
   const checks = [];
   for (const id of [item.id, ...relatives(graph, item.id, 'up')]) {
     const cap = readCaps(byId.get(id)?.budget_caps).find(entry => entry.meter === meter.name);
     if (!cap) continue;
-    const spend = [id, ...relatives(graph, id, 'down')].reduce((sum, child) =>
+    const scope = new Set([id, ...relatives(graph, id, 'down')]);
+    const spend = [...scope].reduce((sum, child) =>
       sum + sumMeter(eventsFrom(byId.get(child)?.notes ?? [], 'budget_spend'), meter.name), 0n);
-    checks.push({ id, spent: asNumber(spend), limit: cap.limit, policy: cap.policy, exceeded: spend + decimal(estimate) > decimal(cap.limit) });
+    const reserved = sumMeter(reservations.filter(entry => scope.has(entry.id)).map(entry => entry.event), meter.name);
+    checks.push({ id, spent: asNumber(spend), ...(reserved === 0n ? {} : { reserved: asNumber(reserved) }),
+      limit: cap.limit, policy: cap.policy, exceeded: spend + reserved + decimal(estimate) > decimal(cap.limit) });
   }
   if (checks.some(check => check.exceeded && check.policy === 'hold')) reject('budget_exceeded', 'The estimate exceeds an applicable hold cap', 'Reduce the estimate or get a hold budget approval');
-  if (meter.period === 'none') return { admit: true, checks };
-  const forecast = await forecastStored(host, { ...input, extraUsed: estimate });
+  const result = { admit: true, checks };
+  const admission = meter.period === 'none' ? result : {
+    ...result,
+    forecast: requireForecast(meter, await forecastAt(host, meter, {
+      ...input, extraUsed: asNumber(decimal(estimate) + sumMeter(reservations.map(entry => entry.event), meter.name)),
+    })),
+  };
+  if (!hold) return admission;
+  const at = Date.now();
+  const event: BudgetEvent = { type: 'budget_reservation', op: hold.op, meter: meter.name, unit: meter.unit, amount: estimate,
+    at: new Date(at).toISOString(), expires_at: new Date(at + hold.ttl * 1000).toISOString(), sessions: hold.sessions, source: 'gate' };
+  await appendEvent(host, item.id, event, false, revision!.item_hash);
+  return { ...admission, reservation: reservationRow(item.id, event), replayed: false };
+}
+
+/** Require a usable forecast that can admit the estimate. */
+function requireForecast(meter: MeterRecord, forecast: ForecastResult): ForecastResult {
   if (forecast.reason === 'missing_capacity') reject('forecast_unsampled', 'This meter has no capacity for the current window', 'Record a sample with pm budget sample and pass --capacity in the meter unit');
   if (!forecast.sampled) reject('forecast_unsampled', 'No usable forecast exists for this meter', 'Record a sample and configure a reset anchor');
   if (forecast.verdict === 'over' || !forecast.sessions_admitted) {
@@ -509,7 +633,21 @@ export async function gateStored(host: BudgetHost, input: { readonly item: strin
     if (!forecast.sessions_admitted) reject('window_over_forecast', `Only ${forecast.sessions_fit} more launch${forecast.sessions_fit === 1 ? '' : 'es'} of the last burst size fit${forecast.sessions_fit === 1 ? 's' : ''} before reset`, 'Wait for reset or reduce --sessions');
     reject('window_over_forecast', `Use is projected to reach ${Math.ceil(forecast.projected)} of ${forecast.capacity} ${meter.unit} before reset`, 'Wait for the next reading or reset, reduce the estimate, or select another meter');
   }
-  return { admit: true, checks, forecast };
+  return forecast;
+}
+
+/** Release a hold without recording spend. Releasing it again is safe. */
+export async function releaseReservation(host: BudgetHost, input: { readonly item: string; readonly meter: string; readonly reserve: string }) {
+  const op = identifier(input.reserve, 'reservation');
+  const meter = identifier(input.meter, 'meter');
+  return budgetWrite(host, async () => {
+    const { item } = await itemFor(host, input.item);
+    const reservation = requireFound((await readEvents(host, item.id, 'budget_reservation')).find(entry => entry.op === op && entry.meter === meter),
+      'Reservation was not found on that item and meter', 'Check pm budget status for open reservations');
+    const event: BudgetEvent = { type: 'budget_release', op, meter, unit: reservation.unit, amount: 0, at: new Date().toISOString(), source: 'release' };
+    const replayed = await appendEvent(host, item.id, event, true);
+    return { ...reservationRow(item.id, reservation), released: true, replayed };
+  });
 }
 
 /** Supported group dimensions for spend reports. */
@@ -522,6 +660,10 @@ export async function reportStored(host: BudgetHost, input: { readonly since?: s
   const requestedMeter = input.meter === undefined ? undefined : identifier(input.meter, 'meter');
   if (!REPORT_GROUPS.some(group => group === input.by)) reject('invalid_input', 'Unknown report dimension', 'Use --by item, epic, tag, author or meter');
   const { items } = await corpus(host);
+  if (requestedMeter && !items.some(item => item.type === METER_TYPE && item.title === requestedMeter) &&
+    !items.some(item => eventsFrom(item.notes ?? [], 'budget_spend').some(event => event.meter === requestedMeter))) {
+    reject('not_found', 'Meter was not found in definitions or recorded spend', 'Check the meter name with pm budget meter list');
+  }
   const graph = graphFor(items);
   const epics = new Set(items.filter(item => item.type === 'Epic').map(item => item.id));
   const totals = new Map<string, { key: string; meter: string; unit: MeterUnit; amount: bigint }>();

@@ -12,9 +12,9 @@ const extension = defineExtension({
 /** Native extension entry. */
 export default extension;
 /** Typed directory SDK operations and result types. */
-export { createBudgetHost, addMeter, addSpend, clearBudget, forecastStored, gateStored, lineFor, listMeters, recordSample, reportStored, setBudget, showMeter, statusOf } from './src/store.ts';
+export { createBudgetHost, addMeter, addSpend, clearBudget, forecastStored, gateStored, lineFor, listMeters, recordSample, releaseReservation, reportStored, setBudget, showMeter, statusOf } from './src/store.ts';
 /** Injectable runtime handle and stored data types. */
-export type { BudgetHost, MeterRecord, BudgetEvent, StoredEvent } from './src/store.ts';
+export type { BudgetHost, MeterRecord, BudgetEvent, StoredEvent, GateInput, GateResult } from './src/store.ts';
 /** Deterministic quota forecast. */
 export { forecastMeter } from './src/forecast.ts';
 /** Pure adapter dispatch for local captures. */
