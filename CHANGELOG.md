@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The README installs a local archive that nobody has ([pm-readme-install](https://github.com/unbraind/pm-budget/blob/main/.agents/pm/issues/pm-readme-install.toon))
+
 ## 2026.12.30 - 2026-12-30
 
 ### Added
