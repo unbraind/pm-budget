@@ -4,24 +4,20 @@ pm-budget records quota readings, tracks spend per pm item, and checks whether a
 
 ## Start with a synthetic reading
 
-Use Node 22.19 or later and pm CLI 2026.12.29 for this walkthrough. pm-budget supports pm CLI 2026.12.11 or later.
-
-Before the first npm release, run `npm pack` in the source checkout with its dependencies installed. Copy the resulting archive into your project. Use either npm or Bun and substitute your archive's filename if it differs.
+Use Node 22.19 or later, or Bun. pm-budget works with pm CLI 2026.12.11 or later. Install both in your project:
 
 ```sh
-npm install @unbrained/pm-cli@2026.12.29 ./pm-budget-2026.12.22.tgz
+npm install @unbrained/pm-cli pm-budget
 ```
 
-```sh
-bun add @unbrained/pm-cli@2026.12.29 ./pm-budget-2026.12.22.tgz
-```
+With Bun, run `bun add @unbrained/pm-cli pm-budget` instead.
 
-Run the rest from that project. Skip `pm init` if it already has a tracker. A plain directory works.
+Run the rest from that project. Skip `pm init` if it already has a tracker. A plain directory works, without git.
 
 ```sh
 export PATH="$PWD/node_modules/.bin:$PATH"
 pm init budget-demo --defaults --agent-guidance skip
-pm package install ./pm-budget-2026.12.22.tgz --project
+pm package install npm:pm-budget --project
 
 pm create --id task-1 --type Task --title "Summarise weekly notes"
 pm budget meter add team-weekly --unit percent --period week --reset 2026-03-02T09:00:00Z

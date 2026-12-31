@@ -1,0 +1,20 @@
+id: pm-readme-install
+title: The README installs a local archive that nobody has
+description: "The first steps were written before the first npm release and install ./pm-budget-2026.12.22.tgz. A new user has no such file, and every command after it fails with an unknown command."
+type: Issue
+status: closed
+priority: 1
+tags[2]: docs,first-use
+created_at: "2026-12-31T09:58:03.011Z"
+updated_at: "2026-12-31T09:58:30.101Z"
+closed_at: "2026-12-31T09:58:29.999Z"
+completed_at: "2026-12-31T09:58:29.999Z"
+author: claude-orchestrator
+acceptance_criteria: Every command of the README works in an empty folder with the published package.
+resolution: "npm install, bun add and pm package install name the published package without a fixed version."
+expected_result: A new user can follow the README from top to bottom.
+actual_result: "All shell blocks run without a failure in an empty, isolated project with pm-budget 2026.12.30 and pm 2026.12.31 from npm."
+files[1]{path,scope}:
+  README.md,project
+close_reason: The README installs pm-budget and the pm CLI from npm.
+body: ""
