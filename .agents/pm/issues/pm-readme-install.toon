@@ -1,0 +1,12 @@
+id: pm-readme-install
+title: The README installs a local archive that nobody has
+description: "The first steps were written before the first npm release and install ./pm-budget-2026.12.22.tgz. A new user has no such file, and every command after it fails with an unknown command."
+type: Issue
+status: open
+priority: 1
+tags[2]: docs,first-use
+created_at: "2026-12-31T09:58:03.011Z"
+updated_at: "2026-12-31T09:58:03.011Z"
+author: claude-orchestrator
+acceptance_criteria: Every command of the README works in an empty folder with the published package.
+body: ""
