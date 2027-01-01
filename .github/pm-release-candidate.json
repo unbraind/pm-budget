@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "repository": "unbraind/pm-budget",
-  "baseSha": "a0538a7cf92448f32b7b0db7b751cbd57149c2a4",
-  "version": "2026.12.30",
-  "runId": 52715413977,
+  "baseSha": "a96857757c1024fe5a954bb7fc9d9fba9a1df3fd",
+  "version": "2027.1.1",
+  "runId": 53098479178,
   "runAttempt": 1,
   "configDigest": "19f861084767fcd1b42ece3bc60c873d40cadd652aba909211d2aaf4f1e1ede6"
 }

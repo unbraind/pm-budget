@@ -4,7 +4,7 @@ import { registerBudget } from './src/commands.ts';
 /** Activate native budget commands and schema in pm. */
 const extension = defineExtension({
   name: 'pm-budget',
-  version: "2026.12.30",
+  version: "2027.1.1",
   description: 'Per-item agent spend, budgets and quota-window forecasts',
   activate: registerBudget,
 });
