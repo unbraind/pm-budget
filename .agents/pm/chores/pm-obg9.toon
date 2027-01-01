@@ -6,7 +6,7 @@ status: closed
 priority: 2
 tags: []
 created_at: "2027-01-01T17:43:06.508Z"
-updated_at: "2027-01-01T18:58:24.500Z"
+updated_at: "2027-01-01T19:23:09.271Z"
 closed_at: "2027-01-01T18:58:24.482Z"
 completed_at: "2027-01-01T18:58:24.482Z"
 author: codex-agent
@@ -24,5 +24,5 @@ tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,
   npm run build && node --test test/first-use.test.ts,project,240,codex-agent,"2027-01-01T17:47:05.457Z",local_mutation,fix/large-trackers
 docs[1]{path,scope}:
   ARCHITECTURE.md,project
-close_reason: "The first meter on 3,688 items takes 97.9 seconds, and 75.3 of them are five field registrations of pm with the package switched off."
+close_reason: "Two separate runs on 3,688 items: the first meter took 97.9 seconds, and registering the same five fields through the SDK of pm, with this package switched off, took 75.3. The steps to measure pm alone are in issue 1969 of pm-cli: pm schema add-field, once per field, in a clone of that repository."
 body: ""
