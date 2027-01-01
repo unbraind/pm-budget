@@ -4,6 +4,18 @@
 
 A `BudgetMeter` item stores a name, unit, period, optional reset anchor, and forecast margin. Each meter owns an append-only stream of native `budget_sample` structured notes. Work items own native `budget_spend` notes and an optional `budget_caps` object containing per-meter limits and policies.
 
+First use persists any missing budget field definitions through pm's schema
+SDK. Each new field runs pm's compatibility scan against existing item
+documents. In a copy of the public pm-cli tracker with 3,688 items, first-use
+meter creation took 97.88 seconds with pm-budget 2027.1.1 on pm CLI 2027.1.1.
+The repository's test dependency pins pm CLI 2026.12.29. The benchmark profile
+attributes 46.6 sampled seconds to the host schema scans.
+
+Meter lookup tries the deterministic ID first. When that ID is absent, a
+certified catalog read checks whether a legacy meter already uses the name.
+An identical replay of a meter at its deterministic ID performs neither
+another schema write nor a catalog read.
+
 Structured notes retain the source, amount, unit, observation timestamp, operation ref, and native write author. Spend can carry a portable run ref and public HTTPS evidence pointer. Raw adapter content is discarded after parsing. The SDK privacy scanner, portable identifier checks, and URL validation reject credential shapes, home paths, email addresses, and URL parameters. Control sequences are removed from accepted refs.
 
 ## Mutations and merging

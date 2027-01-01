@@ -1,7 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import { getItemPath, serializeItemDocument } from '@unbrained/pm-cli/sdk';
 import { addMeter, addSpend, gateStored, recordSample, reportStored, setBudget, statusOf } from '../dist/index.js';
 import { scratchTracker } from './support/tracker.ts';
+
+test('guards existing schema writes and catalog reads when a meter is created and replayed', async t => {
+  const { host, pmRoot } = await scratchTracker(t);
+  const { item } = await host.client.create({ type: 'Task', title: 'Unrelated work' });
+  for (let index = 0; index < 300; index++) {
+    const metadata = { ...item, id: `lab-unrelated-${index}` };
+    await writeFile(getItemPath(pmRoot, metadata.type, metadata.id), serializeItemDocument({ metadata, body: '' }));
+  }
+  const fields = t.mock.method(host.client, 'schemaAddField');
+  const corpus = t.mock.method(host.client, 'listAllComplete');
+  const definition = { name: 'team-weekly', unit: 'percent', period: 'week', reset: '2026-03-02T09:00:00Z' };
+  const first = await addMeter(host, definition);
+  assert.deepEqual(fields.mock.calls.map(call => call.arguments[0]), [
+    'budget_caps', 'meter_unit', 'meter_period', 'meter_reset', 'meter_margin',
+  ]);
+  assert.equal(corpus.mock.callCount(), 1);
+  assert.deepEqual(await addMeter(host, definition), first);
+  assert.equal(fields.mock.callCount(), 5);
+  assert.equal(corpus.mock.callCount(), 1);
+  await assert.rejects(addMeter(host, { ...definition, unit: 'minutes' }), { code: 'duplicate_meter' });
+});
 
 test('decimal spend fits an equal hold cap and a fractional overrun still refuses', async t => {
   const { host } = await scratchTracker(t);
