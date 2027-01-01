@@ -4,11 +4,12 @@
 
 A `BudgetMeter` item stores a name, unit, period, optional reset anchor, and forecast margin. Each meter owns an append-only stream of native `budget_sample` structured notes. Work items own native `budget_spend` notes and an optional `budget_caps` object containing per-meter limits and policies.
 
-The first meter persists the five missing budget field definitions through pm's
-schema SDK. Each new field runs pm's compatibility scan against existing item
+First use persists any missing budget field definitions through pm's schema
+SDK. Each new field runs pm's compatibility scan against existing item
 documents. In a copy of the public pm-cli tracker with 3,688 items, first-use
-meter creation took 97.88 seconds with pm 2027.1.1. The CPU profile attributes
-46.6 sampled seconds to those schema scans.
+meter creation took 97.88 seconds with pm-budget 2027.1.1 on pm CLI 2027.1.1.
+The repository's test dependency pins pm CLI 2026.12.29. The benchmark profile
+attributes 46.6 sampled seconds to the host schema scans.
 
 Meter lookup tries the deterministic ID first. When that ID is absent, a
 certified catalog read checks whether a legacy meter already uses the name.

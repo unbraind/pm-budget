@@ -6,12 +6,13 @@ status: in_progress
 priority: 2
 tags: []
 created_at: "2027-01-01T17:43:06.508Z"
-updated_at: "2027-01-01T17:48:31.708Z"
+updated_at: "2027-01-01T17:54:21.171Z"
 author: codex-agent
 acceptance_criteria: Record both budget timings and a host-only reproduction. Add a work-count regression that preserves meter lookup and duplicate detection.
-comments[2]{created_at,author,text}:
+comments[3]{created_at,author,text}:
   "2027-01-01T17:43:11.995Z",codex-agent,Benchmark first-use meter creation on independent copies of the large tracker. Profile schema setup and the compatibility lookup before deciding on a package change.
   "2027-01-01T17:48:30.585Z",codex-agent,"Default meter creation on 3,688 items took 97.88 seconds with 67.59 user CPU seconds. The host refused unbounded output with exit 2. The Node profile attributes 46.6 sampled seconds to native schema compatibility checks. The five direct SDK field registrations took 75.26 seconds with the extension disabled. Both npm-packed versions have byte-identical runtime files and matched stdout, stderr, status and durable item, schema and history bytes on first creation, replay, conflicting definition and unbounded refusal. Focused tests passed six of six, and typecheck, lint, duplication, docstrings and identity passed. The host performance goal remains open."
+  "2027-01-01T17:54:19.589Z",codex-agent,"Review follow-up names the separately verified benchmark host pm CLI 2027.1.1, packed pm-budget 2027.1.1, and repository test pin pm CLI 2026.12.29."
 files[1]{path,scope}:
   test/first-use.test.ts,project
 tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
