@@ -39,6 +39,7 @@ test('native directory schema errors and incompatible meter identities fail clos
   const second = await scratchTracker(t);
   await second.host.client.schemaAddField('budget_caps', { type: 'string' });
   await assert.rejects(addMeter(second.host, CI), { code: 'invalid_record' });
+  assert.equal((await second.host.client.schemaList()).custom.some(type => type.name === 'BudgetMeter'), false, 'a refusal writes nothing');
   const third = await scratchTracker(t);
   await addMeter(third.host, CI);
   const key = createHash('sha256').update('another').digest('hex').slice(0, 24);

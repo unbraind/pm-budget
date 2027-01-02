@@ -6,7 +6,7 @@ status: closed
 priority: 2
 tags[1]: performance
 created_at: "2027-01-02T11:31:33.362Z"
-updated_at: "2027-01-02T11:31:43.164Z"
+updated_at: "2027-01-02T11:57:42.856Z"
 closed_at: "2027-01-02T11:31:43.143Z"
 completed_at: "2027-01-02T11:31:43.143Z"
 author: claude-orchestrator
@@ -14,7 +14,8 @@ acceptance_criteria: All missing fields are registered with one call. A field wi
 resolution: ensureSchema collects the missing fields and registers them with schemaAddFields. The minimum is pm 2027.1.2.
 expected_result: One call for all fields.
 actual_result: "One call, and 12 CPU seconds for the first meter."
-files[8]{path,scope}:
+files[9]{path,scope}:
+  ARCHITECTURE.md,project
   manifest.json,project
   package-lock.json,project
   package.json,project
