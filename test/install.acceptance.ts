@@ -15,7 +15,7 @@ test('npm and Bun install the same archive and npx and bunx dispatch its command
       const project = join(root, manager);
       await mkdir(project);
       await writeFile(join(project, 'package.json'), '{"name":"budget-consumer","private":true,"type":"module"}\n');
-      checked(project, manager, [manager === 'npm' ? 'install' : 'add', '--ignore-scripts', '@unbrained/pm-cli@2026.12.11', archive,
+      checked(project, manager, [manager === 'npm' ? 'install' : 'add', '--ignore-scripts', '@unbrained/pm-cli@2027.1.2', archive,
         ...manager === 'npm' ? ['--no-audit', '--no-fund'] : []]);
       const pmRoot = '.agents/pm';
       const native = join(project, 'node_modules', '@unbrained', 'pm-cli', 'dist', 'cli.js');

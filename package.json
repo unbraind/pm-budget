@@ -54,7 +54,7 @@
     "verify:release-caller": "node --input-type=module -e \"import { readFileSync } from 'node:fs'; import { inspectReleaseCaller } from 'pm-ops/release-caller'; const result = inspectReleaseCaller(readFileSync('.github/workflows/release.yml', 'utf8')); console.log(result.status, ...result.errors, ...(result.notes ?? [])); if (result.status !== 'verified' || result.notes?.length) process.exitCode = 1;\""
   },
   "peerDependencies": {
-    "@unbrained/pm-cli": ">=2026.12.11"
+    "@unbrained/pm-cli": ">=2027.1.2"
   },
   "devDependencies": {
     "@babel/eslint-parser": "8.1.8",
@@ -65,7 +65,7 @@
     "@types/istanbul-lib-report": "^3.0.3",
     "@types/istanbul-reports": "^3.0.4",
     "@types/node": "26.6.12",
-    "@unbrained/pm-cli": "2026.12.29",
+    "@unbrained/pm-cli": "2027.1.2",
     "c8": "^12.0.0",
     "eslint": "10.17.0",
     "fast-glob": "3.3.3",

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createExtensionCommandSdk } from '@unbrained/pm-cli/sdk';
 import { addMeter, addSpend, clearBudget, createBudgetHost, executeBudgetCommand, forecastMeter, forecastStored, importReadings, lineFor, listMeters, recordSample, reportStored, setBudget, showMeter, statusOf } from '../dist/index.js';
 import { runBudgetCommand } from '../dist/src/commands.js';
 import { sdkPrivate } from '../dist/src/privacy.js';
@@ -70,7 +71,10 @@ test('strict command dispatch validates shape and omits bounded rows', async t =
   await assert.rejects(runBudgetCommand('meter list', { command: 'budget meter list', args: [], options: {}, global: {}, pm_root: pmRoot }), { code: 'invalid_input' });
 
   const harness = await budgetHarness(t);
-  await assert.rejects(harness.runCommand({ command: 'budget meter list', args: ['unexpected'], pmRoot }), { code: 'invalid_input' });
+  // pm refuses an argument too many before it calls the package, and the package does when it is called directly.
+  await assert.rejects(harness.runCommand({ command: 'budget meter list', args: ['unexpected'], pmRoot }), { code: 'too_many_arguments' });
+  const sdk = createExtensionCommandSdk(pmRoot, host.client);
+  await assert.rejects(runBudgetCommand('meter list', { command: 'budget meter list', args: ['unexpected'], options: {}, global: {}, pm_root: pmRoot, sdk }), { code: 'invalid_input' });
 });
 
 test('imports refuse incompatible meter definitions and preserve optional capacity', async t => {

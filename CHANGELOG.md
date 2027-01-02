@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Require pm 2027.1.2 and register all fields in one call, so the first meter of a large tracker takes seconds ([pm-add-fields-once](https://github.com/unbraind/pm-budget/blob/main/.agents/pm/features/pm-add-fields-once.toon))
+
 ## 2027.1.2 - 2027-01-02
 
 ### Other

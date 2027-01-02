@@ -4,7 +4,7 @@ pm-budget records quota readings, tracks spend per pm item, and checks whether a
 
 ## Start with a synthetic reading
 
-Use Node 22.19 or later, or Bun. pm-budget works with pm CLI 2026.12.11 or later. Install both in your project:
+Use Node 22.19 or later, or Bun. pm-budget works with pm CLI 2027.1.2 or later. Install both in your project:
 
 ```sh
 npm install @unbrained/pm-cli pm-budget

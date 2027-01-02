@@ -12,16 +12,17 @@ test('guards existing schema writes and catalog reads when a meter is created an
     const metadata = { ...item, id: `lab-unrelated-${index}` };
     await writeFile(getItemPath(pmRoot, metadata.type, metadata.id), serializeItemDocument({ metadata, body: '' }));
   }
-  const fields = t.mock.method(host.client, 'schemaAddField');
+  const fields = t.mock.method(host.client, 'schemaAddFields');
   const corpus = t.mock.method(host.client, 'listAllComplete');
   const definition = { name: 'team-weekly', unit: 'percent', period: 'week', reset: '2026-03-02T09:00:00Z' };
   const first = await addMeter(host, definition);
-  assert.deepEqual(fields.mock.calls.map(call => call.arguments[0]), [
-    'budget_caps', 'meter_unit', 'meter_period', 'meter_reset', 'meter_margin',
+  // One call for all fields: each call of its own would read a large tracker again.
+  assert.deepEqual(fields.mock.calls.map(call => call.arguments[0].map(field => field.key)), [
+    ['budget_caps', 'meter_unit', 'meter_period', 'meter_reset', 'meter_margin'],
   ]);
   assert.equal(corpus.mock.callCount(), 1);
   assert.deepEqual(await addMeter(host, definition), first);
-  assert.equal(fields.mock.callCount(), 5);
+  assert.equal(fields.mock.callCount(), 1);
   assert.equal(corpus.mock.callCount(), 1);
   await assert.rejects(addMeter(host, { ...definition, unit: 'minutes' }), { code: 'duplicate_meter' });
 });
