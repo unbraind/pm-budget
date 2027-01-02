@@ -4,6 +4,7 @@
 
 ### Other
 
+- Use a patched glob in the coverage tool ([pm-glob-15](https://github.com/unbraind/pm-budget/blob/main/.agents/pm/chores/pm-glob-15.toon))
 - Profile meter creation on large trackers ([pm-obg9](https://github.com/unbraind/pm-budget/blob/main/.agents/pm/chores/pm-obg9.toon))
 
 ## 2027.1.1 - 2027-01-01
