@@ -84,16 +84,19 @@ export function hostFrom(client: PmClient, pmRoot: string, author: string): Budg
 /** Register native fields with value schemas before the first meter write. */
 async function ensureSchema(host: BudgetHost): Promise<void> {
   await locked(host, 'schema', async () => {
+    // Everything is looked at before anything is written, so a refusal leaves no part of the schema behind.
     const types = await host.client.schemaList();
     const known = [...types.builtin, ...types.custom, ...types.extension].find(type => type.name === METER_TYPE);
-    if (!known) await host.client.schemaAddType(METER_TYPE, meterType);
-    else if (known.folder !== meterType.folder) reject('invalid_record', 'Budget meter has an incompatible folder', 'Resolve the conflicting item type');
+    if (known && known.folder !== meterType.folder) reject('invalid_record', 'Budget meter has an incompatible folder', 'Resolve the conflicting item type');
     const { fields } = await host.client.schemaListFields();
-    for (const field of budgetFields) {
+    const missing = budgetFields.filter(field => {
       const present = fields.find(entry => entry.key === field.name);
-      if (!present) await host.client.schemaAddField(field.name, { type: field.type, definition: field.definition });
-      else if (present.type !== field.type) reject('invalid_record', 'A budget field has an incompatible type', 'Resolve the conflicting schema field');
-    }
+      if (present && present.type !== field.type) reject('invalid_record', 'A budget field has an incompatible type', 'Resolve the conflicting schema field');
+      return !present;
+    });
+    if (!known) await host.client.schemaAddType(METER_TYPE, meterType);
+    // In one call pm looks at the stored items once, and registers all fields or none.
+    if (missing.length) await host.client.schemaAddFields(missing.map(({ name, type, definition }) => ({ key: name, type, definition })));
   });
 }
 

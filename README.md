@@ -4,7 +4,7 @@ pm-budget records quota readings, tracks spend per pm item, and checks whether a
 
 ## Start with a synthetic reading
 
-Use Node 22.19 or later, or Bun. pm-budget works with pm CLI 2026.12.11 or later. Install both in your project:
+Use Node 22.19 or later, or Bun. pm-budget works with pm CLI 2027.1.2 or later. Install both in your project:
 
 ```sh
 npm install @unbrained/pm-cli pm-budget
@@ -60,6 +60,6 @@ const host = createBudgetHost('.agents/pm', 'ci-agent');
 console.log(await showMeter(host, 'team-weekly'));
 ```
 
-With pm 2026.12.29 and the standard MCP profile, `tools/list` lists budget action names under `pm_run`. The host advertises a shared options object. For example, call `pm_run` with `{"action":"budget-meter-show","options":{"args":["team-weekly"]}}`. The JavaScript export `budgetCommandSchema` gives the strict input shape used by the package.
+With pm 2027.1.2 and the standard MCP profile, `tools/list` lists budget action names under `pm_run`. The host advertises a shared options object. For example, call `pm_run` with `{"action":"budget-meter-show","options":{"args":["team-weekly"]}}`. The JavaScript export `budgetCommandSchema` gives the strict input shape used by the package.
 
 Reads support up to 10,000 items and 10,000 entries per ledger. Each input amount has a maximum magnitude of 9,007,199,254,740,991. Very large totals may round when shown as JSON numbers. See [ARCHITECTURE.md](ARCHITECTURE.md) for storage, forecast rules and test evidence.

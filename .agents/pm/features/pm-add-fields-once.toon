@@ -1,0 +1,30 @@
+id: pm-add-fields-once
+title: "Require pm 2027.1.2 and register all fields in one call, so the first meter of a large tracker takes seconds"
+description: "The first meter of a tracker registers five fields. Each registration was a call of its own, and pm looks at all stored items for each and builds its index again. In a tracker with 3,700 items pm budget meter add did not end within 60 seconds, and the first reading after it took 11 CPU seconds. pm 2027.1.2 has schemaAddFields, which registers several fields at once, or none of them."
+type: Feature
+status: closed
+priority: 2
+tags[1]: performance
+created_at: "2027-01-02T11:31:33.362Z"
+updated_at: "2027-01-02T11:57:42.856Z"
+closed_at: "2027-01-02T11:31:43.143Z"
+completed_at: "2027-01-02T11:31:43.143Z"
+author: claude-orchestrator
+acceptance_criteria: All missing fields are registered with one call. A field with another type is refused before anything is written.
+resolution: ensureSchema collects the missing fields and registers them with schemaAddFields. The minimum is pm 2027.1.2.
+expected_result: One call for all fields.
+actual_result: "One call, and 12 CPU seconds for the first meter."
+files[9]{path,scope}:
+  ARCHITECTURE.md,project
+  manifest.json,project
+  package-lock.json,project
+  package.json,project
+  README.md,project
+  src/store.ts,project
+  test/bounds.test.ts,project
+  test/first-use.test.ts,project
+  test/install.acceptance.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test test/first-use.test.ts test/bounds.test.ts,project,claude-orchestrator,"2027-01-02T11:31:42.011Z",local_mutation,perf/add-fields-once
+close_reason: "In a copy of the public tracker of pm with 3,700 items, pm budget meter add takes 12 CPU seconds for the first meter; before, it was stopped after 60 seconds. The first reading takes 1.1 instead of 10.6. A test counts one call for the five fields."
+body: ""

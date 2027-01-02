@@ -8,7 +8,7 @@ First use persists any missing budget field definitions through pm's schema
 SDK. Each new field runs pm's compatibility scan against existing item
 documents. In a copy of the public pm-cli tracker with 3,688 items, first-use
 meter creation took 97.88 seconds with pm-budget 2027.1.1 on pm CLI 2027.1.1.
-The repository's test dependency pins pm CLI 2026.12.29. The benchmark profile
+The repository's test dependency pins pm CLI 2027.1.2. The benchmark profile
 attributes 46.6 sampled seconds to the host schema scans.
 
 Meter lookup tries the deterministic ID first. When that ID is absent, a
@@ -58,4 +58,4 @@ Reports certify an unfiltered native corpus before applying filters and aggregat
 
 CLI context reads add an inert line of at most 120 UTF-8 bytes to selected focus rows. The line shows direct spend and the item’s own caps. Hierarchical totals are available from `pm budget status`. The SDK exposes synchronous command-result replacement. An asynchronous before-command hook prepares the selected lines, then the override attaches only lines that fit within the estimated output budget. This performs an additional bounded focus selection for context. Explicit field and historical projections keep their requested shape.
 
-In an initialized project with pm CLI 2026.12.29 and the standard MCP profile, `tools/list` includes `budget-gate` in the shared `pm_run` action enum. Its `options` schema is `{"type":"object","description":"Underlying pm command options using camelCase keys."}`, with no input properties for `meter` or `estimate`. `ExtensionApi.registerCommand(definition: CommandDefinition)` accepts positional and flag metadata. The host offers no registration field for an action-specific MCP input schema. pm-budget exports strict schemas from the CLI grammar and validates that shape at command dispatch. The runtime registers persisted fields through the native schema SDK so directory and packed CLI consumers both get `value_schema` validation.
+In an initialized project with pm CLI 2027.1.2 and the standard MCP profile, `tools/list` includes `budget-gate` in the shared `pm_run` action enum. Its `options` schema is `{"type":"object","description":"Underlying pm command options using camelCase keys."}`, with no input properties for `meter` or `estimate`. `ExtensionApi.registerCommand(definition: CommandDefinition)` accepts positional and flag metadata. The host offers no registration field for an action-specific MCP input schema. pm-budget exports strict schemas from the CLI grammar and validates that shape at command dispatch. The runtime registers persisted fields through the native schema SDK so directory and packed CLI consumers both get `value_schema` validation.
